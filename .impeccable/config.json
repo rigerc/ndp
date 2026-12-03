@@ -1,0 +1,26 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "files": [
+          "docs/mockups-v2/index.html"
+        ],
+        "createdAt": "2026-12-03T20:35:29.601Z",
+        "reason": "User confirmed: Apply the mockup plan that uses Inter, the UI typeface specified in the supplied Segue brand tokens."
+      },
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "files": [
+          "docs/mockups-v2/styles.css"
+        ],
+        "createdAt": "2026-12-03T20:35:29.719Z",
+        "reason": "User confirmed: Apply the mockup plan that uses Inter, the UI typeface specified in the supplied Segue brand tokens."
+      }
+    ]
+  }
+}

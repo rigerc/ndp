@@ -6,6 +6,7 @@
 | [GPUI Navidrome player research](gpui-navidrome-players-patterns-and-findings.md) | Six existing players and the trade-offs behind UI, audio, sync, and platform integrations. |
 | [Navidrome API v1 snapshot](api-1.json) | Navidrome’s OpenAPI 3.0.3 spec for `/api/v1`. Its operations cover server information, capabilities, and authentication and are marked alpha. |
 | [Mockups export](navidrome-player-mockups.zip) | Ten artboards and their browser runtime. `canvas.json` indexes each screen and the archive README gives viewing instructions. |
+| [Segue interactive mockups](mockups-v2/README.md) | Desktop player and Android remote with a shared library, playback state, and demo pairing flow. |
 
 The mockups cover desktop Home, Now Playing, Albums, Songs, Search, Smart
 Playlist Editor, and phone-remote Settings. The Android artboards cover pairing,

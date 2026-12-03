@@ -7,13 +7,13 @@ const albums = [
   { title: 'Copper Line', artist: 'Ada Venn Trio', year: 1974, genre: 'Jazz', format: 'FLAC', depth: 24, cover: 3 },
   { title: 'Small Hours', artist: 'Oren Field', year: 2022, genre: 'Electronic', format: 'Opus', depth: 16, cover: 4 },
   { title: 'Glass Coast', artist: 'Mira Hale', year: 2025, genre: 'Indie', format: 'FLAC', depth: 24, cover: 5 },
-  { title: 'Low Ceiling', artist: 'Marcus Hale Quartet', year: 1971, genre: 'Jazz', format: 'FLAC', depth: 24, cover: 4 },
-  { title: 'Rainy Stanza', artist: 'Ruth Okafor', year: 1978, genre: 'Jazz', format: 'FLAC', depth: 24, cover: 2 },
-  { title: 'Tin Roof Waltz', artist: 'The Delmar Six', year: 1976, genre: 'Jazz', format: 'FLAC', depth: 24, cover: 1 },
-  { title: 'North Platform', artist: 'Ada Venn Trio', year: 1977, genre: 'Jazz', format: 'FLAC', depth: 24, cover: 5 },
-  { title: 'Brass Weather', artist: 'Leon Abara', year: 1973, genre: 'Jazz', format: 'FLAC', depth: 24, cover: 3 },
-  { title: 'Late Shift', artist: 'Marcus Hale Quartet', year: 1979, genre: 'Jazz', format: 'ALAC', depth: 16, cover: 0 },
-  { title: 'Open Window', artist: 'Ruth Okafor', year: 1975, genre: 'Jazz', format: 'FLAC', depth: 24, cover: 5 },
+  { title: 'Low Ceiling', artist: 'Marcus Hale Quartet', year: 1971, genre: 'Jazz', format: 'FLAC', depth: 24, cover: 6 },
+  { title: 'Rainy Stanza', artist: 'Ruth Okafor', year: 1978, genre: 'Jazz', format: 'FLAC', depth: 24, cover: 7 },
+  { title: 'Tin Roof Waltz', artist: 'The Delmar Six', year: 1976, genre: 'Jazz', format: 'FLAC', depth: 24, cover: 8 },
+  { title: 'North Platform', artist: 'Ada Venn Trio', year: 1977, genre: 'Jazz', format: 'FLAC', depth: 24, cover: 9 },
+  { title: 'Brass Weather', artist: 'Leon Abara', year: 1973, genre: 'Jazz', format: 'FLAC', depth: 24, cover: 10 },
+  { title: 'Late Shift', artist: 'Marcus Hale Quartet', year: 1979, genre: 'Jazz', format: 'ALAC', depth: 16, cover: 11 },
+  { title: 'Open Window', artist: 'Ruth Okafor', year: 1975, genre: 'Jazz', format: 'FLAC', depth: 24, cover: 12 },
 ];
 
 const track = (title, album, duration, plays = 0, rating = 0, rate = 96) => ({
@@ -84,7 +84,6 @@ const paths = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   prev: '<path d="m18 5-11 7 11 7z" fill="currentColor"/><path d="M5 5v14"/>',
   queue: '<path d="M3 6h13M3 12h13M3 18h8m4-2 5 3-5 3z"/>',
-  record: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/><path d="M6 12a6 6 0 0 1 6-6m6 6a6 6 0 0 1-6 6"/>',
   repeat: '<path d="m16 3 4 4-4 4M4 11V9a2 2 0 0 1 2-2h14M8 21l-4-4 4-4m12 0v2a2 2 0 0 1-2 2H4"/>',
   rules: '<path d="M4 5h16M4 12h16M4 19h16"/><circle cx="8" cy="5" r="2" fill="var(--surface)"/><circle cx="16" cy="12" r="2" fill="var(--surface)"/><circle cx="11" cy="19" r="2" fill="var(--surface)"/>',
   search: '<circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/>',

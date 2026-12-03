@@ -1,0 +1,22 @@
+:root {
+  --segue-violet: #8B5CF6;
+  --segue-indigo: #4F46E5;
+  --segue-magenta: #D85AF5;
+  --segue-cyan: #48C8FF;
+  --segue-midnight: #0B0F2B;
+  --segue-surface: #171A35;
+  --segue-surfaceRaised: #222543;
+  --segue-lavender: #E8E4FF;
+  --segue-silver: #CBD5E1;
+  --segue-white: #FAFAFF;
+  --segue-ink: #111124;
+  --segue-lightSurface: #FFFFFF;
+  --segue-lightMuted: #55566D;
+  --segue-darkMuted: #CBD5E1;
+  --segue-actionLight: #5932C8;
+  --segue-actionDark: #B9A5FF;
+  --segue-focus: #B9A5FF;
+  --segue-font: Inter, system-ui, sans-serif;
+  --segue-glow: 0 0 20px #8B5CF644;
+}
+@media (prefers-reduced-motion: reduce) { .segue-motion { animation: none !important; transition: none !important; } }
