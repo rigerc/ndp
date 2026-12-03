@@ -19,3 +19,26 @@ site/dist/
 site/node_modules/
 site/src/content/pages/changelog.md
 site/.vercel/
+/target/
+
+# Beads / Dolt files (added by bd init)
+.dolt/
+*.db
+.beads-credential-key
+.beads/proxieddb/
+*.gate.lock*
+
+# Taste Skill outputs generated from .agnostic-ai/skills/
+/.agents/skills/design-taste-frontend
+/.claude/skills/design-taste-frontend
+/.github/skills/design-taste-frontend
+
+# >>> agnostic-ai (managed) >>>
+# Generated paths. Edit specs, not this block. Run `agnostic-ai sync` to refresh.
+# Not committed: a fresh clone or `git worktree` lacks these until `agnostic-ai sync` runs (e.g. a post-checkout hook).
+/.agnostic-ai/.command-lock
+/.agnostic-ai/.sync-state
+/.agnostic-ai/local/
+/.agnostic-ai/packs/
+/agnostic-ai.local.yaml
+# <<< agnostic-ai (managed) <<<

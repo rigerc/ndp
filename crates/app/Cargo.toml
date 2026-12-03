@@ -1,0 +1,18 @@
+[package]
+name = "ndp-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "ndp"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+gpui-kit.workspace = true
+ndp-ui = { path = "../ui" }
+serde_json.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

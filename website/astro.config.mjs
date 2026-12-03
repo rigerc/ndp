@@ -9,7 +9,7 @@ const repository = process.env.PUBLIC_REPOSITORY || project.repo;
 
 export default defineConfig({
   site: site?.origin,
-  base: site?.pathname ?? "/",
+  base: site?.pathname ?? process.env.PUBLIC_DOCS_BASE ?? "/",
   trailingSlash: "always",
   devToolbar: { enabled: false },
   integrations: [

@@ -1,8 +1,9 @@
 {
-  "name": "Project Template",
-  "description": "A starting point for a project with a documentation site, CI, and releases.",
-  "repo": "example/project-template",
+  "name": "Navidrome Desktop Player",
+  "description": "A Navidrome desktop player with an Android remote.",
+  "repo": "rigerc/ndp",
   "license": "MIT",
-  "author": "Example Author",
-  "siteUrl": ""
+  "author": "Bond",
+  "siteUrl": "",
+  "applicationId": "nl.bsgb.ndp"
 }

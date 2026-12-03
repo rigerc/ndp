@@ -1,0 +1,17 @@
+[package]
+name = "ndp-audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints.cargo]
+# These dependencies are staged for the audio engine milestone.
+unused_dependencies = "allow"
+
+[dependencies]
+cpal = "0.18"
+rtrb = "0.4"
+rubato = "5.1"
+symphonia = { version = "0.6", features = ["all"] }

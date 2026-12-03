@@ -1,0 +1,19 @@
+{
+  "skills": {
+    "flutter-expert": {
+      "commit": "91a7ed22e518ffa820e965029e3b9d601b92608f",
+      "computedHash": "ba23809e769b22d117abac111e7241be2024a11d260c719c827bea893d03978e",
+      "skillPath": "plugin/skills/flutter-expert/SKILL.md",
+      "source": "Jeffallan/claude-skills",
+      "sourceType": "github"
+    },
+    "rust-engineer": {
+      "commit": "91a7ed22e518ffa820e965029e3b9d601b92608f",
+      "computedHash": "c2da48e2dac0c9f39242b18a45fa583e8361b16b7b566b76024042b773df67c0",
+      "skillPath": "plugin/skills/rust-engineer/SKILL.md",
+      "source": "Jeffallan/claude-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

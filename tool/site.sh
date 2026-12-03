@@ -24,6 +24,7 @@ fi
   npm ci --no-audit --no-fund
   PUBLIC_REPOSITORY="${PUBLIC_REPOSITORY:-$(node -e "process.stdout.write(JSON.parse(require('fs').readFileSync('../project.json','utf8')).repo||'')" )}" \
   PUBLIC_SITE_URL="$docs_url" \
+  PUBLIC_DOCS_BASE="/docs/" \
   npm run build
 )
 

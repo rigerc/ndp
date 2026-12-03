@@ -1,0 +1,15 @@
+[package]
+name = "ndp-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints.cargo]
+# These dependencies are staged for native media controls and credential storage.
+unused_dependencies = "allow"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+keyring = "4.2"
+souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
