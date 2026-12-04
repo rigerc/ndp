@@ -253,7 +253,7 @@ async fn fixture_end_to_end() {
     let local = core.library().song(&song_id).unwrap().unwrap();
     assert!(local.loved && local.rating == 4, "optimistic local write");
     // The command writes through before it returns, so no outbox to wait for.
-    let remote = server.subsonic().song(&song_id).await.unwrap();
+    let remote = server.rest().get_song(&song_id).await.unwrap();
     assert!(remote.starred.is_some(), "star reached the server");
     assert_eq!(remote.user_rating, Some(4));
     core.send(SongCommand::Unlove {
@@ -267,15 +267,15 @@ async fn fixture_end_to_end() {
     })
     .await
     .unwrap();
-    let remote = server.subsonic().song(&song_id).await.unwrap();
+    let remote = server.rest().get_song(&song_id).await.unwrap();
     assert!(remote.starred.is_none());
     assert!(remote.user_rating.is_none() || remote.user_rating == Some(0));
 
     // --- scrobble: play a whole short track, then see it on the server -----
     let target = q.items[0].song_id.clone();
     let before = server
-        .subsonic()
-        .song(&target)
+        .rest()
+        .get_song(&target)
         .await
         .unwrap()
         .play_count
@@ -305,8 +305,8 @@ async fn fixture_end_to_end() {
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let after = loop {
         let after = server
-            .subsonic()
-            .song(&target)
+            .rest()
+            .get_song(&target)
             .await
             .unwrap()
             .play_count

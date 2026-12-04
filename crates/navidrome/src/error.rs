@@ -49,6 +49,16 @@ impl Error {
         Self::Protocol(msg.to_string())
     }
 
+    /// Maps a numeric Subsonic error code to the matching variant.
+    pub(crate) fn from_subsonic_error(code: i32, message: String) -> Self {
+        match code {
+            10 | 20 | 30 => Self::Protocol(format!("{message} (code {code})")),
+            40..=44 | 50 => Self::Auth(message),
+            70 => Self::NotFound(message),
+            _ => Self::Server { code, message },
+        }
+    }
+
     /// Whether retrying the same request later may succeed.
     pub fn is_transient(&self) -> bool {
         match self {
@@ -72,6 +82,30 @@ impl From<reqwest::Error> for Error {
 impl From<url::ParseError> for Error {
     fn from(err: url::ParseError) -> Self {
         Self::Protocol(format!("invalid server URL: {err}"))
+    }
+}
+
+/// Maps the `opensubsonic` crate's errors into this crate's error type.
+impl From<opensubsonic::Error> for Error {
+    fn from(err: opensubsonic::Error) -> Self {
+        use opensubsonic::Error as E;
+        match err {
+            E::Api(error) => Self::from_subsonic_error(error.code, error.message),
+            E::Http(error) => {
+                // The crate calls `error_for_status`, so an HTTP failure may be
+                // the server saying the endpoint is absent rather than a
+                // transport problem.
+                match error.status().map(|status| status.as_u16()) {
+                    Some(401 | 403) => Self::Auth(format!("HTTP {error}")),
+                    Some(404 | 405 | 501) => Self::Unavailable(format!("HTTP {error}")),
+                    _ => Self::Network(error),
+                }
+            }
+            E::Parse(message) => Self::Protocol(message),
+            E::Url(error) => Self::from(error),
+            E::Other(message) => Self::Protocol(message),
+            other => Self::Protocol(other.to_string()),
+        }
     }
 }
 

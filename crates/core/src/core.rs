@@ -543,27 +543,33 @@ async fn library(ctx: &Arc<Ctx>, cmd: LibraryCommand) -> Result<Reply> {
     }
 }
 
+/// Most song ids sent in one `createPlaylist`/`updatePlaylist` URL. Keeps the
+/// query well under the 8 KB a proxy such as nginx accepts.
+const PLAYLIST_BATCH: usize = 150;
+
 async fn playlist(ctx: &Arc<Ctx>, cmd: PlaylistCommand) -> Result<Reply> {
     use ndp_navidrome::NativeApi;
     use ndp_navidrome::native::{NewPlaylist, PlaylistUpdate};
+    use ndp_navidrome::opensubsonic::UpdatePlaylistOptions;
     match cmd {
         PlaylistCommand::Create { name, song_ids } => {
             let session = ctx.require_session()?;
-            let mut params: Vec<(&str, &str)> = vec![("name", name.as_str())];
-            params.extend(song_ids.iter().map(|id| ("songId", id.as_str())));
-            let payload = session
-                .server
-                .subsonic()
-                .raw("createPlaylist", &params)
-                .await?;
-            let id = payload
-                .get("playlist")
-                .and_then(|p| p.get("id"))
-                .and_then(|v| v.as_str())
-                .map(str::to_owned)
-                .ok_or_else(|| CoreError::Internal("createPlaylist returned no id".into()))?;
+            let rest = session.server.rest();
+            let mut chunks = song_ids.chunks(PLAYLIST_BATCH);
+            let first: Vec<&str> = chunks
+                .next()
+                .map(|chunk| chunk.iter().map(String::as_str).collect())
+                .unwrap_or_default();
+            let created = rest.create_playlist(None, Some(&name), &first).await?;
+            for chunk in chunks {
+                let mut update = UpdatePlaylistOptions::new();
+                for id in chunk {
+                    update = update.add_song(id.as_str());
+                }
+                rest.update_playlist(&created.id, &update).await?;
+            }
             crate::load::playlists(ctx).await?;
-            Ok(Reply::Id(id))
+            Ok(Reply::Id(created.id))
         }
         PlaylistCommand::AddSongs {
             playlist_id,
@@ -573,13 +579,17 @@ async fn playlist(ctx: &Arc<Ctx>, cmd: PlaylistCommand) -> Result<Reply> {
                 return Ok(Reply::Ack);
             }
             let session = ctx.require_session()?;
-            let mut params: Vec<(&str, &str)> = vec![("playlistId", playlist_id.as_str())];
-            params.extend(song_ids.iter().map(|id| ("songIdToAdd", id.as_str())));
-            session
-                .server
-                .subsonic()
-                .raw("updatePlaylist", &params)
-                .await?;
+            for chunk in song_ids.chunks(PLAYLIST_BATCH) {
+                let mut update = UpdatePlaylistOptions::new();
+                for id in chunk {
+                    update = update.add_song(id.as_str());
+                }
+                session
+                    .server
+                    .rest()
+                    .update_playlist(&playlist_id, &update)
+                    .await?;
+            }
             crate::load::playlists(ctx).await?;
             Ok(Reply::Ack)
         }
@@ -627,15 +637,11 @@ async fn playlist(ctx: &Arc<Ctx>, cmd: PlaylistCommand) -> Result<Reply> {
         }
         PlaylistCommand::Delete { id } => {
             let session = ctx.require_session()?;
+            // Navidrome's own delete removes smart playlists as well; the
+            // Subsonic call is the fallback for servers without `/api`.
             match session.server.native() {
                 Some(native) => native.delete_playlist(&id).await?,
-                None => {
-                    session
-                        .server
-                        .subsonic()
-                        .raw("deletePlaylist", &[("id", id.as_str())])
-                        .await?;
-                }
+                None => session.server.rest().delete_playlist(&id).await?,
             }
             crate::load::playlists(ctx).await?;
             Ok(Reply::Ack)

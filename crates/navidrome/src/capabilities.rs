@@ -4,8 +4,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::subsonic::extension_map;
-use crate::subsonic::types::{Extension, PingInfo};
+use opensubsonic::data::{OpenSubsonicExtension, ServerInfo};
+
 use crate::v1;
 
 /// What [`Server::probe`](crate::Server::probe) learned before login.
@@ -17,8 +17,10 @@ pub struct Probe {
     pub api_v1: bool,
     /// The public description from API v1. `None` on older servers.
     pub v1_server: Option<v1::ServerInfo>,
-    /// What Subsonic `ping` reported. Filled on the fallback path.
-    pub subsonic: Option<PingInfo>,
+    /// What Subsonic `ping` reported. On the fallback path the probe only sees
+    /// an authentication error, so the fields may be empty until
+    /// [`Server::connect`](crate::Server::connect) reads them with credentials.
+    pub subsonic: Option<ServerInfo>,
 }
 
 impl Probe {
@@ -68,6 +70,19 @@ impl Probe {
     }
 }
 
+/// Groups the extension list by name.
+fn extension_map(extensions: &[OpenSubsonicExtension]) -> BTreeMap<String, Vec<u32>> {
+    extensions
+        .iter()
+        .map(|e| {
+            (
+                e.name.clone(),
+                e.versions.iter().map(|v| *v as u32).collect(),
+            )
+        })
+        .collect()
+}
+
 /// The features of a server.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Capabilities {
@@ -87,7 +102,8 @@ pub struct Capabilities {
     pub native_api: bool,
     /// Extension `apiKeyAuthentication`.
     pub api_key_auth: bool,
-    /// Extension `formPost`: credentials can go in a POST body.
+    /// Extension `formPost`: credentials can go in a POST body. Always false:
+    /// the `/rest` client issues GET only.
     pub form_post: bool,
     /// Extension `songLyrics`: `getLyricsBySongId`.
     pub song_lyrics: bool,
@@ -111,7 +127,11 @@ pub struct Capabilities {
 
 impl Capabilities {
     /// Merges the pieces. Each part may be absent.
-    pub fn merge(probe: &Probe, v1: Option<&v1::Capabilities>, extensions: &[Extension]) -> Self {
+    pub fn merge(
+        probe: &Probe,
+        v1: Option<&v1::Capabilities>,
+        extensions: &[OpenSubsonicExtension],
+    ) -> Self {
         let ext = extension_map(extensions);
         let has = |name: &str| ext.contains_key(name);
         let v1_modules = v1.map(v1::Capabilities::modules).unwrap_or_default();
@@ -124,7 +144,8 @@ impl Capabilities {
                 || !extensions.is_empty(),
             native_api: probe.is_navidrome(),
             api_key_auth: has("apiKeyAuthentication"),
-            form_post: has("formPost"),
+            // The crate sends every request as GET, so `formPost` is never used.
+            form_post: false,
             song_lyrics: has("songLyrics"),
             sonic_similarity: has("sonicSimilarity"),
             transcoding: has("transcoding"),

@@ -77,26 +77,6 @@ pub(crate) fn string_or_number<'de, D: Deserializer<'de>>(d: D) -> Result<String
     })
 }
 
-/// Like [`string_or_number`] for an optional field.
-pub(crate) fn opt_string_or_number<'de, D: Deserializer<'de>>(
-    d: D,
-) -> Result<Option<String>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Raw {
-        Text(String),
-        Int(i64),
-        Float(f64),
-        Null(()),
-    }
-    Ok(match Raw::deserialize(d)? {
-        Raw::Text(s) => Some(s),
-        Raw::Int(n) => Some(n.to_string()),
-        Raw::Float(n) => Some(n.to_string()),
-        Raw::Null(()) => None,
-    })
-}
-
 /// Parses a server URL and makes sure its path ends with `/`, so relative
 /// joins append instead of replacing the last segment.
 pub(crate) fn parse_base_url(url: &str) -> Result<Url> {
@@ -114,15 +94,4 @@ pub(crate) fn parse_base_url(url: &str) -> Result<Url> {
         url.set_path(&path);
     }
     Ok(url)
-}
-
-/// Lower-case hex of `bytes`.
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes
-        .iter()
-        .fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
-            let _ = write!(s, "{b:02x}");
-            s
-        })
 }

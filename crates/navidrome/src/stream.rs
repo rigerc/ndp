@@ -2,6 +2,8 @@
 
 use std::io::{self, Read, Seek, SeekFrom};
 
+use opensubsonic::Client;
+pub use opensubsonic::StreamOptions;
 use stream_download::http::{HttpStream, HttpStreamError};
 use stream_download::storage::temp::TempStorageProvider;
 use stream_download::{Settings, StreamDownload, StreamInitializationError};
@@ -20,6 +22,21 @@ pub struct StreamReader {
     inner: StreamDownload<TempStorageProvider>,
 }
 
+/// Builds the stream URL through the `/rest` client, then opens it with the
+/// shared HTTP client.
+///
+/// The crate keeps its HTTP client private, so the caller passes the same
+/// [`reqwest::Client`] it gave to [`Client::with_http_client`].
+pub async fn open_stream(
+    client: &Client,
+    http: &reqwest::Client,
+    id: &str,
+    options: &StreamOptions,
+) -> Result<StreamReader> {
+    let url = client.stream_url(id, options)?;
+    StreamReader::open(http.clone(), url).await
+}
+
 impl StreamReader {
     pub(crate) async fn open(http: reqwest::Client, url: Url) -> Result<Self> {
         // Subsonic reports a wrong password or an unknown song as a JSON body
@@ -30,7 +47,7 @@ impl StreamReader {
             .header(reqwest::header::RANGE, "bytes=0-0")
             .send()
             .await?;
-        super::check_http_status("stream", probe.status())?;
+        check_http_status(probe.status())?;
         let is_json = probe
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -38,8 +55,12 @@ impl StreamReader {
             .is_some_and(|v| v.contains("json"));
         if is_json {
             let body = probe.bytes().await?;
-            super::parse_envelope(&body)?;
-            return Err(Error::protocol("`stream` returned JSON instead of audio"));
+            if let Some((code, message)) = json_api_error(&body) {
+                return Err(Error::from_subsonic_error(code, message));
+            }
+            return Err(Error::protocol(
+                "`stream` returned JSON instead of audio".to_owned(),
+            ));
         }
         drop(probe);
 
@@ -85,13 +106,44 @@ impl Seek for StreamReader {
     }
 }
 
+/// Maps HTTP-level failures that happen before any envelope is read.
+fn check_http_status(status: reqwest::StatusCode) -> Result<()> {
+    use reqwest::StatusCode;
+    match status {
+        s if s.is_success() => Ok(()),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+            Err(Error::Auth(format!("`stream` answered {status}")))
+        }
+        StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED => {
+            Err(Error::Unavailable(format!("`stream` answered {status}")))
+        }
+        s => Err(Error::Server {
+            code: i32::from(s.as_u16()),
+            message: format!("`stream` answered {s}"),
+        }),
+    }
+}
+
+/// Reads the error code and message out of a Subsonic JSON envelope.
+fn json_api_error(body: &[u8]) -> Option<(i32, String)> {
+    let root: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let error = root.get("subsonic-response")?.get("error")?;
+    let code = i32::try_from(error.get("code")?.as_i64()?).ok()?;
+    let message = error
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("unknown error")
+        .to_owned();
+    Some((code, message))
+}
+
 fn map_stream_error(err: HttpStreamError<reqwest::Client>) -> Error {
     match err {
         HttpStreamError::FetchFailure(e) => Error::from(e),
         HttpStreamError::ResponseFailure(e) => {
             let source = e.source();
             match source.status() {
-                Some(status) => super::check_http_status("stream", status)
+                Some(status) => check_http_status(status)
                     .err()
                     .unwrap_or_else(|| Error::protocol(source)),
                 None => Error::protocol(source),

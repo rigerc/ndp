@@ -1089,8 +1089,8 @@ impl Controller {
         self.ctx.rt.spawn(async move {
             if let Err(error) = session
                 .server
-                .subsonic()
-                .scrobble(&id, Some(started_ms), false)
+                .rest()
+                .scrobble(&id, Some(started_ms as i64), Some(false))
                 .await
             {
                 tracing::debug!(%error, "now-playing report failed");
@@ -1220,10 +1220,11 @@ impl SavedQueue {
                 .current
                 .and_then(|c| self.all_ids.get(c))
                 .map(String::as_str);
-            let call = session.server.subsonic().save_play_queue(
-                &self.server_ids,
+            let ids: Vec<&str> = self.server_ids.iter().map(String::as_str).collect();
+            let call = session.server.rest().save_play_queue(
+                &ids,
                 current_id,
-                Some(self.position_ms),
+                Some(self.position_ms as i64),
             );
             match tokio::time::timeout(Duration::from_secs(5), call).await {
                 Ok(Ok(())) => {}

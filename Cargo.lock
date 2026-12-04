@@ -5195,10 +5195,7 @@ dependencies = [
 name = "ndp-navidrome"
 version = "0.1.0"
 dependencies = [
- "bytes",
- "md-5 0.10.6",
  "opensubsonic",
- "rand 0.9.5",
  "reqwest",
  "serde",
  "serde_json",

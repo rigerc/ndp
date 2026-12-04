@@ -2,8 +2,8 @@
 //!
 //! | Module | API | Purpose |
 //! | --- | --- | --- |
-//! | [`subsonic`] | `/rest` (OpenSubsonic) | browsing, streaming, scrobbles, stars, lyrics, play queue |
-//! | [`native`] | `/api` | song pages for incremental sync, smart playlist rules |
+//! | [`opensubsonic`] | `/rest` (OpenSubsonic) | browsing, streaming, scrobbles, stars, lyrics, play queue |
+//! | [`native`] | `/api` | song pages, smart playlist rules |
 //! | [`v1`] | `/api/v1` | server info before login, capabilities, grants |
 //!
 //! [`Server`] ties them together:
@@ -30,7 +30,7 @@ mod credentials;
 mod error;
 pub mod native;
 mod server;
-pub mod subsonic;
+mod stream;
 mod util;
 pub mod v1;
 
@@ -39,6 +39,7 @@ pub use credentials::Credentials;
 pub use error::{Error, Result};
 pub use native::{NativeApi, NativeClient, NativeError};
 pub use opensubsonic;
+pub use opensubsonic::StreamOptions;
 pub use server::{ClientInfo, Server};
-pub use subsonic::SubsonicClient;
+pub use stream::StreamReader;
 pub use v1::V1Client;

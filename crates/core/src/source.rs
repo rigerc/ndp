@@ -11,7 +11,7 @@ use std::sync::{Mutex, PoisonError};
 
 use ndp_audio::{ReplayGainInfo, Source, SourceId};
 use ndp_library::SongRow;
-use ndp_navidrome::subsonic::{StreamOptions, StreamReader};
+use ndp_navidrome::{StreamOptions, StreamReader};
 use symphonia::core::io::MediaSource;
 
 use crate::error::{CoreError, Result};
@@ -121,14 +121,11 @@ impl SourceProvider for NavidromeProvider {
         Box::pin(async move {
             let session = session.ok_or(CoreError::NotConnected)?;
             let server = &session.server;
-            let options = StreamOptions {
-                format: request.transcode.clone(),
-                ..StreamOptions::default()
-            };
-            let reader = server
-                .subsonic()
-                .open_stream(&request.song.id, &options)
-                .await?;
+            let mut options = StreamOptions::new();
+            if let Some(format) = request.transcode.clone() {
+                options = options.format(format);
+            }
+            let reader = server.open_stream(&request.song.id, &options).await?;
             let len = reader.content_length();
             let mut source = Source::new(
                 request.id,

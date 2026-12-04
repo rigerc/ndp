@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use ndp_navidrome::subsonic::types::StructuredLyrics;
+use ndp_navidrome::opensubsonic::data::StructuredLyrics;
 use serde::{Serialize, Serializer};
 
 use crate::ctx::Ctx;
@@ -63,7 +63,7 @@ impl Lyrics {
             .iter()
             .map(|l| LyricLine {
                 start: synced
-                    .then(|| l.start.map(|ms| Duration::from_millis(ms.max(0) as u64)))
+                    .then(|| l.start.map(|ms| Duration::from_millis(ms.max(0.0) as u64)))
                     .flatten(),
                 text: l.value.clone(),
             })
@@ -89,14 +89,15 @@ impl Lyrics {
 /// Fetches lyrics through the connected server.
 pub(crate) async fn lyrics(ctx: &Arc<Ctx>, song_id: &str) -> Option<Lyrics> {
     let session = ctx.session()?;
-    let sub = session.server.subsonic();
+    let rest = session.server.rest();
     if session.server.capabilities().song_lyrics {
-        match sub.lyrics_by_song_id(song_id).await {
+        match rest.get_lyrics_by_song_id(song_id, None).await {
             Ok(list) => {
-                let best = list
+                let lyrics = list.structured_lyrics;
+                let best = lyrics
                     .iter()
                     .filter(|l| l.synced)
-                    .chain(list.iter())
+                    .chain(lyrics.iter())
                     .find_map(Lyrics::from_structured);
                 if best.is_some() {
                     return best;
@@ -112,9 +113,8 @@ pub(crate) async fn lyrics(ctx: &Arc<Ctx>, song_id: &str) -> Option<Lyrics> {
         .ok()?
         .ok()??;
     let artist = row.artist.or(row.album_artist)?;
-    match sub.lyrics(&artist, &row.title).await {
-        Ok(Some(l)) => Lyrics::from_plain(&l.value),
-        Ok(None) => None,
+    match rest.get_lyrics(Some(&artist), Some(&row.title)).await {
+        Ok(l) => Lyrics::from_plain(l.value.as_deref().unwrap_or_default()),
         Err(error) => {
             tracing::debug!(%error, "getLyrics failed");
             None
@@ -193,7 +193,7 @@ impl Artwork {
         let cache = self.ctx.artwork.clone();
         if cache.get(cover_id, 0).is_none() {
             let session = self.ctx.require_session()?;
-            let bytes = session.server.subsonic().cover_art(cover_id, None).await?;
+            let bytes = session.server.rest().get_cover_art(cover_id, None).await?;
             let id = cover_id.to_owned();
             let cache = cache.clone();
             tokio::task::spawn_blocking(move || cache.put_original(&id, &bytes))
@@ -219,26 +219,39 @@ impl Artwork {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndp_navidrome::subsonic::types::LyricLine as WireLine;
+    use ndp_navidrome::opensubsonic::data::Line;
 
-    fn line(start: Option<i64>, text: &str) -> WireLine {
-        WireLine {
+    fn line(start: Option<f64>, text: &str) -> Line {
+        Line {
             start,
             value: text.into(),
         }
     }
 
+    fn structured(synced: bool, line: Vec<Line>) -> StructuredLyrics {
+        StructuredLyrics {
+            lang: "und".into(),
+            synced,
+            line,
+            display_artist: None,
+            display_title: None,
+            offset: None,
+            kind: None,
+            agents: None,
+            cue_line: None,
+        }
+    }
+
     #[test]
     fn synced_lyrics_follow_the_playhead() {
-        let wire = StructuredLyrics {
-            synced: true,
-            line: vec![
-                line(Some(1000), "a"),
-                line(Some(5000), "b"),
-                line(Some(9000), "c"),
+        let wire = structured(
+            true,
+            vec![
+                line(Some(1000.0), "a"),
+                line(Some(5000.0), "b"),
+                line(Some(9000.0), "c"),
             ],
-            ..StructuredLyrics::default()
-        };
+        );
         let l = Lyrics::from_structured(&wire).unwrap();
         assert!(l.synced);
         assert_eq!(l.current_line(Duration::from_millis(500)), None);
@@ -249,11 +262,7 @@ mod tests {
 
     #[test]
     fn a_synced_flag_without_timestamps_degrades_to_plain() {
-        let wire = StructuredLyrics {
-            synced: true,
-            line: vec![line(Some(1000), "a"), line(None, "b")],
-            ..StructuredLyrics::default()
-        };
+        let wire = structured(true, vec![line(Some(1000.0), "a"), line(None, "b")]);
         let l = Lyrics::from_structured(&wire).unwrap();
         assert!(!l.synced);
         assert!(l.lines.iter().all(|l| l.start.is_none()));
@@ -266,7 +275,7 @@ mod tests {
         assert_eq!(l.lines.len(), 2);
         assert!(!l.synced);
         assert!(Lyrics::from_plain("  \n\n").is_none());
-        assert!(Lyrics::from_structured(&StructuredLyrics::default()).is_none());
+        assert!(Lyrics::from_structured(&structured(false, Vec::new())).is_none());
     }
 
     #[test]

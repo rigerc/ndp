@@ -229,7 +229,7 @@ async fn post_connect(ctx: &Arc<Ctx>, epoch: u64) {
 /// The server's saved queue, if it differs from the local one.
 async fn fetch_server_queue(ctx: &Arc<Ctx>) -> Option<RestorableQueue> {
     let session = ctx.session()?;
-    let saved = session.server.subsonic().play_queue().await.ok()?;
+    let saved = session.server.rest().get_play_queue().await.ok()?;
     if saved.entry.is_empty() {
         return None;
     }
@@ -259,14 +259,20 @@ async fn fetch_server_queue(ctx: &Arc<Ctx>) -> Option<RestorableQueue> {
             artist: s.display_artist.clone().or_else(|| s.artist.clone()),
             album: s.album.clone(),
             cover_id: s.cover_art.clone(),
-            duration_ms: s.duration.map(|d| u64::from(d) * 1000),
+            duration_ms: s
+                .duration
+                .and_then(|d| u64::try_from(d).ok())
+                .map(|d| d * 1000),
         })
         .collect();
     Some(RestorableQueue {
         items,
         current,
-        position_ms: saved.position.unwrap_or(0),
-        changed_by: saved.changed_by,
+        position_ms: saved
+            .position
+            .and_then(|p| u64::try_from(p).ok())
+            .unwrap_or(0),
+        changed_by: Some(saved.changed_by),
     })
 }
 
