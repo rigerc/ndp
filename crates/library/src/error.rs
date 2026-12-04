@@ -9,9 +9,6 @@ pub enum Error {
     /// SQLite reported an error.
     #[error("database error: {0}")]
     Sqlite(#[from] rusqlite::Error),
-    /// A schema migration failed.
-    #[error("migration error: {0}")]
-    Migration(#[from] rusqlite_migration::Error),
     /// A filesystem operation failed.
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),

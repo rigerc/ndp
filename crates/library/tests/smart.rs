@@ -60,7 +60,7 @@ fn songs() -> Vec<SongRecord> {
 }
 
 fn library() -> (Library, Vec<SongRecord>) {
-    let lib = Library::open_in_memory().unwrap();
+    let lib = Library::session().unwrap();
     let data = songs();
     let libraries = [1, 2].map(|id| LibraryRecord {
         id,
@@ -349,7 +349,7 @@ fn unsupported_criteria_map_to_an_error() {
 #[ignore = "timing test: run with --release -- --ignored --nocapture"]
 fn preview_of_100k_songs_under_100ms() {
     let t0 = Instant::now();
-    let lib = Library::open_in_memory().unwrap();
+    let lib = Library::session().unwrap();
     let genres = ["Jazz", "Rock", "Pop", "Folk", "Soul"];
     let mut batch = Vec::with_capacity(5000);
     for i in 0..100_000usize {

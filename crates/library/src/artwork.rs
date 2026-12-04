@@ -56,6 +56,18 @@ impl ArtworkCache {
         })
     }
 
+    /// Removes every cached file and index row, recreating the directory.
+    pub fn clear(&self) -> Result<()> {
+        match fs::remove_dir_all(&self.dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        fs::create_dir_all(&self.dir)?;
+        self.library.artwork_clear()?;
+        Ok(())
+    }
+
     /// The cached file for `cover_id` at `size` (longest edge in pixels, `0`
     /// for the original), if present. Marks it as recently used.
     pub fn get(&self, cover_id: &str, size: u32) -> Option<PathBuf> {

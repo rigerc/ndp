@@ -1,12 +1,11 @@
-//! The [`Library`] handle: connections, migrations, writes, outbox, raw SQL.
+//! The [`Library`] handle: the session connection, writes, outbox, raw SQL.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use rusqlite::types::Value;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params, params_from_iter};
-use rusqlite_migration::{M, Migrations};
+use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
 
 use crate::error::{Error, Result};
 use crate::model::{
@@ -14,14 +13,8 @@ use crate::model::{
     SongRecord, SongRow,
 };
 
-/// All schema migrations, oldest first.
-pub fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![
-        M::up(include_str!("../migrations/0001_init.sql")),
-        M::up(include_str!("../migrations/0002_tag_lookup.sql")),
-        M::up(include_str!("../migrations/0003_smart_playlists.sql")),
-    ])
-}
+/// The schema applied to a fresh session database.
+const SCHEMA: &str = include_str!("../schema.sql");
 
 /// Kinds of pending server writes kept in the outbox.
 pub mod outbox_kind {
@@ -50,99 +43,44 @@ pub struct OutboxEntry {
     pub attempts: i64,
 }
 
-struct ReaderPool {
-    path: PathBuf,
-    idle: Mutex<Vec<Connection>>,
-}
-
-/// The local copy of the Navidrome library.
+/// The session copy of the Navidrome library.
 ///
-/// `Library` is `Send + Sync`. Writes go through one connection behind a
-/// mutex; reads use a pool of read-only connections so the UI is never
-/// blocked by a running sync (in-memory databases share the writer).
+/// `Library` is `Send + Sync`. It holds one in-memory SQLite connection behind
+/// a mutex; reads and writes share it, so there is no pool and no file.
 pub struct Library {
-    writer: Mutex<Connection>,
-    readers: Option<ReaderPool>,
+    conn: Mutex<Connection>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn configure(conn: &Connection, wal: bool) -> Result<()> {
+fn configure(conn: &Connection) -> Result<()> {
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
-    if wal {
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-    }
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     Ok(())
 }
 
 impl Library {
-    /// Opens (creating and migrating if needed) the database at `path`.
-    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref();
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)?;
-        }
-        let mut conn = Connection::open(path)?;
-        configure(&conn, true)?;
-        migrations().to_latest(&mut conn)?;
+    /// Opens a fresh in-memory database and applies the schema.
+    pub fn session() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        configure(&conn)?;
+        conn.execute_batch(SCHEMA)?;
         Ok(Self {
-            writer: Mutex::new(conn),
-            readers: Some(ReaderPool {
-                path: path.to_path_buf(),
-                idle: Mutex::new(Vec::new()),
-            }),
+            conn: Mutex::new(conn),
         })
     }
 
-    /// Opens a private in-memory database (tests, previews).
-    pub fn open_in_memory() -> Result<Self> {
-        let mut conn = Connection::open_in_memory()?;
-        configure(&conn, false)?;
-        migrations().to_latest(&mut conn)?;
-        Ok(Self {
-            writer: Mutex::new(conn),
-            readers: None,
-        })
-    }
-
-    /// The default database path under the user's data directory.
-    pub fn default_path() -> Option<PathBuf> {
-        directories::ProjectDirs::from("nl", "bsgb", "segue")
-            .map(|d| d.data_dir().join("library.sqlite3"))
-    }
-
-    /// Runs `f` on a read connection.
+    /// Runs `f` on the session connection.
     pub(crate) fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        let Some(pool) = &self.readers else {
-            return f(&lock(&self.writer));
-        };
-        let pooled = lock(&pool.idle).pop();
-        let conn = match pooled {
-            Some(c) => c,
-            None => {
-                let c = Connection::open_with_flags(
-                    &pool.path,
-                    OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-                )?;
-                c.busy_timeout(std::time::Duration::from_secs(5))?;
-                c
-            }
-        };
-        let out = f(&conn);
-        let mut idle = lock(&pool.idle);
-        if idle.len() < 4 {
-            idle.push(conn);
-        }
-        out
+        f(&lock(&self.conn))
     }
 
-    /// Runs `f` on the writer connection.
+    /// Runs `f` on the session connection.
     pub(crate) fn write<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
-        f(&mut lock(&self.writer))
+        f(&mut lock(&self.conn))
     }
 
     /// Runs `f` in one write transaction (committed when `f` returns `Ok`).
@@ -152,6 +90,27 @@ impl Library {
             let out = f(&tx)?;
             tx.commit()?;
             Ok(out)
+        })
+    }
+
+    /// Deletes every catalog row, leaving the schema in place.
+    pub fn clear(&self) -> Result<()> {
+        self.transaction(|tx| {
+            // Children before parents, then the engine's own state.
+            for table in [
+                "playlist_songs",
+                "playlists",
+                "song_tags",
+                "songs",
+                "albums",
+                "artists",
+                "libraries",
+                "sync_state",
+                "outbox",
+            ] {
+                tx.execute(&format!("DELETE FROM {table}"), [])?;
+            }
+            Ok(())
         })
     }
 
@@ -803,6 +762,13 @@ impl Library {
                 "DELETE FROM artwork_cache WHERE cover_id = ?1 AND size = ?2",
                 params![cover_id, size],
             )?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn artwork_clear(&self) -> Result<()> {
+        self.write(|c| {
+            c.execute("DELETE FROM artwork_cache", [])?;
             Ok(())
         })
     }

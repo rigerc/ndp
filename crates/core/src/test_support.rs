@@ -101,7 +101,7 @@ impl Harness {
     /// `realtime` makes the null sink consume audio at playback speed.
     pub fn new(realtime: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let library = Arc::new(Library::open_in_memory().unwrap());
+        let library = Arc::new(Library::session().unwrap());
         library
             .upsert_libraries(&[LibraryRecord {
                 id: 1,

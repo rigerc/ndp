@@ -12,7 +12,6 @@ image = { version = "0.25", default-features = false, features = ["gif", "jpeg",
 ndp-smart = { path = "../smart" }
 nucleo = "0.5"
 rusqlite = { version = "0.43", features = ["bundled"] }
-rusqlite_migration = "2.9"
 serde_json.workspace = true
 thiserror = "2"
 tracing = "0.1"

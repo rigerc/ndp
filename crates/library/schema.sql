@@ -1,4 +1,7 @@
--- Segue library schema, version 1. See SCHEMA.md for the smart playlist contract.
+-- Segue session library schema. See SCHEMA.md for the smart playlist contract.
+--
+-- The catalog lives in an in-memory database for one session, so there are no
+-- migrations: this file is applied once when the library is created.
 
 CREATE TABLE libraries (
     id   INTEGER PRIMARY KEY,
@@ -122,6 +125,11 @@ CREATE TABLE song_tags (
 );
 CREATE INDEX idx_song_tags_song ON song_tags (song_id);
 CREATE INDEX idx_song_tags_name ON song_tags (name, value COLLATE NOCASE);
+-- Smart playlist rules look up one song's tag by name and value
+-- (`EXISTS ... WHERE t.song_id = s.id AND t.name = ? AND t.value = ?`).
+-- Without this index SQLite walks every tag with that name for each song,
+-- which is quadratic on a large library.
+CREATE INDEX idx_song_tags_lookup ON song_tags (song_id, name, value COLLATE NOCASE);
 
 CREATE TABLE playlists (
     rid        INTEGER PRIMARY KEY,
@@ -133,7 +141,12 @@ CREATE TABLE playlists (
     song_count INTEGER NOT NULL DEFAULT 0,
     duration   REAL NOT NULL DEFAULT 0,
     created_at TEXT,
-    updated_at TEXT
+    updated_at TEXT,
+    -- Smart playlists keep their rules next to the playlist, so the app can
+    -- open the editor without asking the server again. `rules` is the
+    -- server's JSON.
+    smart      INTEGER NOT NULL DEFAULT 0,
+    rules      TEXT
 );
 
 CREATE TABLE playlist_songs (

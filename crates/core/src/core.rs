@@ -30,7 +30,7 @@ use crate::{account, outbox, resolve, sync};
 pub struct CoreConfig {
     /// Where `settings.json` lives.
     pub config_dir: PathBuf,
-    /// Where the library database and the saved queue live.
+    /// Where the saved queue lives.
     pub data_dir: PathBuf,
     /// Where the artwork cache lives.
     pub cache_dir: PathBuf,
@@ -70,12 +70,13 @@ impl Core {
             .thread_name("segue-core")
             .enable_all()
             .build()?;
-        let library = Arc::new(Library::open(config.data_dir.join("library.sqlite3"))?);
+        let library = Arc::new(Library::session()?);
         let artwork_cache = ArtworkCache::new(
             library.clone(),
             config.cache_dir.join("artwork"),
             DEFAULT_MAX_BYTES,
         )?;
+        artwork_cache.clear()?;
         let persisted = PersistedSettings::load(&config.config_dir);
         let output = match (&config.audio_output, &persisted.settings.output_device) {
             (OutputSelection::Default, Some(id)) => OutputSelection::Device(id.clone()),
@@ -895,7 +896,7 @@ mod tests {
     }
 
     #[test]
-    fn works_from_a_plain_thread_and_survives_a_restart() {
+    fn works_from_a_plain_thread_and_settings_survive_a_restart() {
         let fx = Fixture::new();
         let core = fx.start();
         fx.seed(&core, &["a", "b", "c"]);
@@ -948,13 +949,11 @@ mod tests {
         assert_eq!(snap.playback.volume, 30);
         assert_eq!(snap.playback.repeat, crate::RepeatMode::All);
         assert_eq!(snap.settings.song_columns, ["title", "year"]);
-        assert_eq!(snap.queue.items.len(), 3, "queue restored");
-        assert_eq!(snap.queue.current, Some(1));
+        // The catalog is a session: a restart starts empty, so the saved queue
+        // ids have no rows to resolve until the account loads the library.
+        assert!(snap.queue.items.is_empty());
         assert_eq!(snap.playback.status, crate::PlayStatus::Stopped);
-        assert_eq!(
-            snap.now_playing.song.as_ref().map(|s| s.id.as_str()),
-            Some("b")
-        );
+        assert!(snap.now_playing.song.is_none());
         core.shutdown();
     }
 

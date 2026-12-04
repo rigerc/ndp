@@ -1,6 +1,6 @@
-//! Local library, incremental sync, search and artwork cache.
+//! Session library, search and artwork cache.
 //!
-//! [`Library`] is the SQLite copy of the Navidrome catalog. The schema (see
+//! [`Library`] is the in-memory SQLite catalog for one session. The schema (see
 //! `SCHEMA.md`) exposes the `smart_songs` view for smart playlist SQL.
 //! [`Syncer`] fills it from any [`CatalogSource`]; the crate has no network
 //! code, so the `core` crate adapts the Navidrome client to that trait.
@@ -15,7 +15,7 @@ mod smart;
 mod sync;
 
 pub use artwork::{ArtworkCache, DEFAULT_MAX_BYTES};
-pub use db::{Library, OutboxEntry, migrations, outbox_kind};
+pub use db::{Library, OutboxEntry, outbox_kind};
 pub use error::{Error, Result, SourceError};
 pub use model::{
     AlbumFingerprint, AlbumRecord, AlbumRow, ArtistRecord, ArtistRow, Counts, Facet, LibraryRecord,

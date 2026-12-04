@@ -219,7 +219,7 @@ impl CatalogSource for Fake {
 }
 
 fn synced(incremental: bool) -> (Library, Fake) {
-    let lib = Library::open_in_memory().unwrap();
+    let lib = Library::session().unwrap();
     let fake = Fake::new(incremental);
     Syncer::new()
         .run(&lib, &fake, SyncMode::Full, &|_| {})
@@ -232,29 +232,50 @@ const ALL: fn() -> LibraryFilter = LibraryFilter::all;
 // ---- schema ---------------------------------------------------------------
 
 #[test]
-fn every_migration_runs_from_empty() {
-    let m = migrations();
-    m.validate().unwrap();
-    let total = 2; // bump with each new migration
-    for v in 1..=total {
-        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-        m.to_version(&mut conn, v).unwrap();
-    }
-    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-    m.to_latest(&mut conn).unwrap();
-    for table in [
-        "libraries",
-        "artists",
-        "albums",
-        "songs",
-        "song_tags",
-        "playlists",
-        "playlist_songs",
-        "sync_state",
-        "artwork_cache",
-        "outbox",
-    ] {
-        conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
+fn session_schema_creates_every_table_and_trigger() {
+    // Applying the schema to two fresh sessions proves it stands alone.
+    for _ in 0..2 {
+        let lib = Library::session().unwrap();
+        lib.transaction(|tx| {
+            for table in [
+                "libraries",
+                "artists",
+                "albums",
+                "songs",
+                "song_tags",
+                "playlists",
+                "playlist_songs",
+                "sync_state",
+                "artwork_cache",
+                "outbox",
+                "smart_songs",
+            ] {
+                tx.prepare(&format!("SELECT * FROM {table}"))?;
+            }
+            for trigger in [
+                "songs_fts_ai",
+                "songs_fts_au",
+                "songs_fts_ad",
+                "albums_fts_ai",
+                "albums_fts_au",
+                "albums_fts_ad",
+                "artists_fts_ai",
+                "artists_fts_au",
+                "artists_fts_ad",
+                "playlists_fts_ai",
+                "playlists_fts_au",
+                "playlists_fts_ad",
+            ] {
+                let n: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = ?1",
+                    [trigger],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(n, 1, "missing trigger {trigger}");
+            }
+            Ok(())
+        })
+        .unwrap();
     }
 }
 
@@ -263,6 +284,76 @@ fn library_is_send_and_sync() {
     fn assert<T: Send + Sync>() {}
     assert::<Library>();
     assert::<ArtworkCache>();
+}
+
+#[test]
+fn clear_empties_every_catalog_table_and_queries_still_work() {
+    let (lib, _) = synced(true);
+    lib.state_set("last_sync_at", "2026-01-01T00:00:00Z")
+        .unwrap();
+    lib.outbox_enqueue(
+        outbox_kind::RATING,
+        &serde_json::json!({"id": "al1-1", "rating": 5}),
+        Some("al1-1"),
+    )
+    .unwrap();
+    lib.clear().unwrap();
+    lib.transaction(|tx| {
+        for table in [
+            "playlist_songs",
+            "playlists",
+            "song_tags",
+            "songs",
+            "albums",
+            "artists",
+            "libraries",
+            "sync_state",
+            "outbox",
+        ] {
+            let n: i64 =
+                tx.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))?;
+            assert_eq!(n, 0, "{table} is not empty");
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(lib.counts(&ALL()).unwrap(), Counts::default());
+    assert!(lib.song("al1-1").unwrap().is_none());
+    assert!(lib.album_with_songs("al1").unwrap().is_none());
+    assert!(lib.libraries().unwrap().is_empty());
+    assert!(lib.playlist_songs("pl1").unwrap().is_empty());
+    assert!(lib.song_tags("al1-1").unwrap().is_empty());
+    assert!(lib.state_get("last_sync_at").unwrap().is_none());
+    assert_eq!(lib.outbox_len().unwrap(), 0);
+    assert!(
+        lib.search("blue", &ALL(), SearchKind::All, 5)
+            .unwrap()
+            .songs
+            .is_empty()
+    );
+
+    // The schema is still there, so queries and writes keep working.
+    lib.upsert_libraries(&[LibraryRecord {
+        id: 1,
+        name: "Music".into(),
+        path: None,
+    }])
+    .unwrap();
+    lib.upsert_songs(&[SongRecord {
+        id: "new".into(),
+        library_id: 1,
+        title: "Blue Moon".into(),
+        ..SongRecord::default()
+    }])
+    .unwrap();
+    assert_eq!(lib.counts(&ALL()).unwrap().songs, 1);
+    assert_eq!(
+        lib.search("blue", &ALL(), SearchKind::Songs, 5)
+            .unwrap()
+            .songs
+            .len(),
+        1
+    );
 }
 
 /// The column names promised by SCHEMA.md, in order.
@@ -405,7 +496,7 @@ fn smart_query_and_count_with_params() {
 
 #[test]
 fn full_sync_stores_catalog_tags_and_playlists() {
-    let lib = Library::open_in_memory().unwrap();
+    let lib = Library::session().unwrap();
     let fake = Fake::new(true);
     let phases = Mutex::new(Vec::new());
     let report = Syncer::new()
@@ -444,7 +535,7 @@ fn full_sync_stores_catalog_tags_and_playlists() {
 
 #[test]
 fn song_record_fields_round_trip() {
-    let lib = Library::open_in_memory().unwrap();
+    let lib = Library::session().unwrap();
     let s = SongRecord {
         id: "x".into(),
         library_id: 3,
@@ -636,7 +727,7 @@ fn an_unchanged_scan_marker_skips_the_walk() {
 
 #[test]
 fn a_full_walk_pages_songs_and_never_reads_albums_one_by_one() {
-    let lib = Library::open_in_memory().unwrap();
+    let lib = Library::session().unwrap();
     let fake = Fake::new(true);
     let mut syncer = Syncer::new();
     syncer.page_size = 2;
@@ -653,7 +744,7 @@ fn a_full_walk_pages_songs_and_never_reads_albums_one_by_one() {
 
 #[test]
 fn an_interrupted_walk_resumes_at_the_saved_page() {
-    let lib = Library::open_in_memory().unwrap();
+    let lib = Library::session().unwrap();
     let fake = Fake::new(true);
     let mut syncer = Syncer::new();
     syncer.page_size = 2;
@@ -715,7 +806,7 @@ fn a_short_listing_is_not_pruned() {
             self.0.playlists()
         }
     }
-    let lib = Library::open_in_memory().unwrap();
+    let lib = Library::session().unwrap();
     let fake = Fake::new(true);
     let mut syncer = Syncer::new();
     syncer.page_size = 2;
@@ -728,7 +819,7 @@ fn a_short_listing_is_not_pruned() {
 
 #[test]
 fn incremental_on_empty_library_does_a_full_sync() {
-    let lib = Library::open_in_memory().unwrap();
+    let lib = Library::session().unwrap();
     let report = Syncer::new()
         .run(&lib, &Fake::new(true), SyncMode::Incremental, &|_| {})
         .unwrap();
@@ -785,7 +876,7 @@ fn only_a_complete_walk_prunes() {
 
 #[test]
 fn sync_can_be_cancelled_and_surfaces_source_errors() {
-    let lib = Library::open_in_memory().unwrap();
+    let lib = Library::session().unwrap();
     let syncer = Syncer::new();
     let cancel = syncer.cancel_handle();
     let r = syncer.run(&lib, &Fake::new(true), SyncMode::Full, &|p| {
@@ -1095,7 +1186,7 @@ fn local_writes_update_rows() {
 
 #[test]
 fn outbox_enqueue_peek_ack_and_attempts() {
-    let lib = Library::open_in_memory().unwrap();
+    let lib = Library::session().unwrap();
     let a = lib
         .outbox_enqueue(
             outbox_kind::SCROBBLE,
@@ -1119,35 +1210,43 @@ fn outbox_enqueue_peek_ack_and_attempts() {
 }
 
 #[test]
-fn file_database_persists_and_reads_while_writing() {
+fn session_reads_while_writing_and_creates_no_file() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("sub/lib.sqlite3");
-    {
-        let lib = Library::open(&path).unwrap();
-        Syncer::new()
-            .run(&lib, &Fake::new(true), SyncMode::Full, &|_| {})
-            .unwrap();
-        // Readers (separate connections) see committed data.
-        assert_eq!(lib.count_songs(&ALL(), &ItemFilter::default()).unwrap(), 9);
-    }
-    let lib = Arc::new(Library::open(&path).unwrap());
-    assert_eq!(lib.counts(&ALL()).unwrap().songs, 9);
-    let threads: Vec<_> = (0..4)
-        .map(|i| {
+    let lib = Arc::new(Library::session().unwrap());
+    Syncer::new()
+        .run(&lib, &Fake::new(true), SyncMode::Full, &|_| {})
+        .unwrap();
+    assert_eq!(lib.count_songs(&ALL(), &ItemFilter::default()).unwrap(), 9);
+
+    let readers: Vec<_> = (0..4)
+        .map(|_| {
             let lib = Arc::clone(&lib);
             std::thread::spawn(move || {
                 for _ in 0..20 {
-                    lib.record_play("al1-1").unwrap();
+                    lib.count_songs(&ALL(), &ItemFilter::default()).unwrap();
                     lib.search("blue", &ALL(), SearchKind::All, 5).unwrap();
                 }
-                i
             })
         })
         .collect();
-    for t in threads {
+    let writer = {
+        let lib = Arc::clone(&lib);
+        std::thread::spawn(move || {
+            for _ in 0..80 {
+                lib.record_play("al1-1").unwrap();
+            }
+        })
+    };
+    writer.join().unwrap();
+    for t in readers {
         t.join().unwrap();
     }
     assert_eq!(lib.song("al1-1").unwrap().unwrap().play_count, 80);
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        0,
+        "the session library creates no file"
+    );
 }
 
 // ---- search ---------------------------------------------------------------
@@ -1243,7 +1342,7 @@ fn search_follows_updates_and_removals() {
 
 #[test]
 fn search_ranks_closer_matches_first() {
-    let lib = Library::open_in_memory().unwrap();
+    let lib = Library::session().unwrap();
     let mk = |id: &str, title: &str| SongRecord {
         id: id.into(),
         library_id: 1,
@@ -1264,7 +1363,7 @@ fn search_ranks_closer_matches_first() {
 #[test]
 #[ignore = "timing test: run with --release -- --ignored --nocapture"]
 fn search_100k_songs_under_20ms() {
-    let lib = Library::open_in_memory().unwrap();
+    let lib = Library::session().unwrap();
     let words = [
         "blue", "night", "train", "river", "moon", "light", "heart", "fire", "dream", "road",
         "golden", "silver", "dance", "winter", "summer", "ocean", "stone", "shadow", "echo",
@@ -1325,7 +1424,7 @@ fn png(w: u32, h: u32, alpha: bool) -> Vec<u8> {
 #[test]
 fn artwork_resize_keeps_aspect_and_reuses_variants() {
     let dir = tempfile::tempdir().unwrap();
-    let lib = Arc::new(Library::open_in_memory().unwrap());
+    let lib = Arc::new(Library::session().unwrap());
     let cache = ArtworkCache::new(lib, dir.path().join("art"), DEFAULT_MAX_BYTES).unwrap();
     assert!(cache.get("al-1", 0).is_none());
     assert!(matches!(cache.resized("al-1", 64), Err(Error::NotFound(_))));
@@ -1354,7 +1453,7 @@ fn artwork_resize_keeps_aspect_and_reuses_variants() {
 #[test]
 fn artwork_cache_evicts_least_recently_used() {
     let dir = tempfile::tempdir().unwrap();
-    let lib = Arc::new(Library::open_in_memory().unwrap());
+    let lib = Arc::new(Library::session().unwrap());
     let one = png(64, 64, false);
     let cache = ArtworkCache::new(lib, dir.path(), (one.len() as u64) * 3 + 10).unwrap();
     let p1 = cache.put_original("c1", &one).unwrap();
@@ -1372,7 +1471,7 @@ fn artwork_cache_evicts_least_recently_used() {
 #[test]
 fn artwork_eviction_never_removes_the_item_just_written() {
     let dir = tempfile::tempdir().unwrap();
-    let lib = Arc::new(Library::open_in_memory().unwrap());
+    let lib = Arc::new(Library::session().unwrap());
     let cache = ArtworkCache::new(lib, dir.path(), 1).unwrap();
     let p = cache.put_original("big", &png(32, 32, false)).unwrap();
     assert!(p.exists());
@@ -1380,8 +1479,28 @@ fn artwork_eviction_never_removes_the_item_just_written() {
 }
 
 #[test]
+fn artwork_clear_removes_files_and_index_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let art = dir.path().join("art");
+    let lib = Arc::new(Library::session().unwrap());
+    let cache = ArtworkCache::new(lib, art.clone(), DEFAULT_MAX_BYTES).unwrap();
+    let original = cache.put_original("c1", &png(64, 64, false)).unwrap();
+    let variant = cache.resized("c1", 16).unwrap();
+    assert!(original.exists() && variant.exists());
+    assert!(cache.total_bytes().unwrap() > 0);
+
+    cache.clear().unwrap();
+    assert!(!original.exists() && !variant.exists());
+    assert_eq!(cache.total_bytes().unwrap(), 0);
+    assert!(cache.get("c1", 0).is_none());
+    assert!(cache.get("c1", 16).is_none());
+    assert!(art.is_dir(), "the cache directory is recreated");
+    assert_eq!(std::fs::read_dir(&art).unwrap().count(), 0);
+}
+
+#[test]
 fn smart_playlists_keep_their_rules() {
-    let lib = Library::open_in_memory().unwrap();
+    let lib = Library::session().unwrap();
     lib.replace_playlists(&[
         PlaylistRecord {
             id: "plain".into(),
