@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 bytes = "1"
 md-5 = "0.10"
+opensubsonic = "0.7"
 rand = "0.9"
 reqwest = { version = "0.13", default-features = false, features = ["http2", "json", "form", "query", "rustls", "stream"] }
 serde.workspace = true
@@ -21,6 +22,5 @@ time = { version = "0.3", features = ["parsing"] }
 url = "2"
 
 [dev-dependencies]
-opensubsonic = "0.7"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 wiremock = "0.6"

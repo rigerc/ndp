@@ -38,6 +38,7 @@ pub use capabilities::{Capabilities, Probe};
 pub use credentials::Credentials;
 pub use error::{Error, Result};
 pub use native::{NativeApi, NativeClient, NativeError};
+pub use opensubsonic;
 pub use server::{ClientInfo, Server};
 pub use subsonic::SubsonicClient;
 pub use v1::V1Client;

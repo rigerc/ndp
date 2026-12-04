@@ -48,6 +48,7 @@ pub struct Server {
     probe: Probe,
     capabilities: Capabilities,
     subsonic: SubsonicClient,
+    rest: opensubsonic::Client,
     v1: V1Client,
     native: Option<NativeClient>,
 }
@@ -90,6 +91,10 @@ impl Server {
             Some(credentials.clone()),
             info.name.clone(),
         );
+        // The API-key decision needs the extension list, which is read with
+        // the capabilities after the struct exists. Build with the password
+        // (or a lone key) first and swap in the key afterwards.
+        let rest = rest_client(&base, &credentials, false, &http, &info)?;
         let v1 = V1Client::new(http.clone(), &base, grant)?;
         let native = match credentials.user_password() {
             Some((user, password)) if probe.is_navidrome() => {
@@ -104,10 +109,15 @@ impl Server {
             probe,
             capabilities: Capabilities::default(),
             subsonic,
+            rest,
             v1,
             native,
         };
         server.refresh_capabilities().await?;
+        if credentials.api_key_value().is_some() && server.subsonic.features().api_key {
+            let (url, http, info) = (server.url.clone(), server.http.clone(), server.info.clone());
+            server.rest = rest_client(&url, &credentials, true, &http, &info)?;
+        }
         Ok(server)
     }
 
@@ -168,6 +178,16 @@ impl Server {
         &self.subsonic
     }
 
+    /// The `opensubsonic` client for `/rest`.
+    ///
+    /// Built with the password token, or with the account's API key when the
+    /// server lists `apiKeyAuthentication`. An account that only holds an API
+    /// v1 grant cannot authenticate `/rest`; calls on this client fail until
+    /// it has a password or key.
+    pub fn rest(&self) -> &opensubsonic::Client {
+        &self.rest
+    }
+
     /// The client for `/api/v1`. Its calls fail with [`Error::Unavailable`]
     /// when the server has no API v1.
     pub fn v1(&self) -> &V1Client {
@@ -192,6 +212,45 @@ impl Server {
     pub fn client_info(&self) -> &ClientInfo {
         &self.info
     }
+}
+
+/// Builds the `/rest` client from the same URL, HTTP client and client name.
+///
+/// `use_api_key` is set once the server lists `apiKeyAuthentication`; until
+/// then a password account uses its token, and a lone API key is always used
+/// as a key.
+fn rest_client(
+    base: &Url,
+    credentials: &Credentials,
+    use_api_key: bool,
+    http: &reqwest::Client,
+    info: &ClientInfo,
+) -> Result<opensubsonic::Client> {
+    use opensubsonic::Auth;
+
+    let auth = if use_api_key {
+        credentials.api_key_value().map(Auth::api_key)
+    } else {
+        None
+    }
+    .or_else(|| {
+        credentials
+            .user_password()
+            .map(|(user, password)| Auth::token(user, password))
+    })
+    .or_else(|| credentials.api_key_value().map(Auth::api_key))
+    // An API v1 grant carries no `/rest` credential; the client still has to
+    // exist, and its calls report the server's authentication error.
+    .unwrap_or_else(|| Auth::api_key(""));
+
+    let base = base.as_str().trim_end_matches('/');
+    opensubsonic::Client::new(base, auth)
+        .map(|client| {
+            client
+                .with_client_name(&info.name)
+                .with_http_client(http.clone())
+        })
+        .map_err(|error| Error::Protocol(format!("opensubsonic client: {error}")))
 }
 
 async fn probe_with(http: &reqwest::Client, base: &Url, info: &ClientInfo) -> Result<Probe> {
@@ -220,5 +279,43 @@ async fn probe_with(http: &reqwest::Client, base: &Url, info: &ClientInfo) -> Re
             })
         }
         Err(other) => Err(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn rest_client_keeps_one_slash_before_rest() {
+        // `parse_base_url` always leaves a trailing slash; the crate appends
+        // `/rest/...` itself, so the builder has to trim it.
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/rest/ping"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#,
+                "application/json",
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let base = parse_base_url(&server.uri()).expect("base");
+        let info = ClientInfo::default();
+        let http = build_http(&info).expect("http");
+        let client = rest_client(
+            &base,
+            &Credentials::password("user", "pass"),
+            false,
+            &http,
+            &info,
+        )
+        .expect("rest client");
+
+        client.ping().await.expect("ping reaches /rest/ping");
     }
 }
