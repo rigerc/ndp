@@ -1,6 +1,7 @@
 # Session library: no local catalog
 
-Status: decided on 4 December 2026. Supersedes [library scanning](library-scan.md).
+Status: implemented on 5 December 2026. Supersedes
+[library scanning](library-scan.md).
 
 ## Decision
 
@@ -448,6 +449,27 @@ the server.
   and first-rows latency.
 - Add a test that asserts no file appears under the data directory after a
   load.
+
+## Result
+
+R0–R4 landed on 5 December 2026. The desktop starts with an empty session
+catalog, loads folders, artists, albums, songs and playlists, and clears them
+on sign-out. There is no `library.sqlite3`, no sync engine, no outbox and no
+refresh timer; the only `/rest` client is `opensubsonic`, and the native `/api`
+client remains for smart playlist rules. The phone regenerated its Dart client
+and understands the load wire and `libraryNotLoaded`.
+
+Verified against the Docker fixture on Navidrome 0.65.0 and 0.64.2: 40 songs,
+8 albums, 2 libraries, 8 artists, moods intact, playback and seeks unchanged.
+
+The 100,000-song measurement runs as an ignored release test:
+
+```text
+100k load: 3.30s, 100000 songs, 201 song pages, 22 album pages, rss 169 MB
+```
+
+That is the synthetic two-folder case (10,000 albums), well inside the 30 s and
+400 MB budget, with pages landing as the walk proceeds.
 
 ## Test plan
 

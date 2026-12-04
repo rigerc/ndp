@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- Segue connects to your Navidrome server, keeps a copy of your library on your computer, and searches it even when you are offline.
+- Segue connects to your Navidrome server, loads your library for the session, and searches it. Nothing about the library is saved on your computer, and signing out clears it.
 - Albums play without gaps between tracks, and ReplayGain keeps the volume even.
 - Browse Home, Albums and Songs, and press Ctrl+K (Cmd+K on a Mac) to search from anywhere.
-- Now Playing shows synced lyrics, and you can love and rate songs. Changes made offline reach the server when you reconnect.
+- Now Playing shows synced lyrics, and you can love and rate songs. Changes go straight to the server.
 - Plays are scrobbled to Navidrome, and your play queue is saved so you can continue on another device.
 - Create and edit smart playlists with a live preview. They are saved on your server, so other Navidrome apps show the same songs.
 - Make regular playlists and add songs from any list.

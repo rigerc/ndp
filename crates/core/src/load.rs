@@ -1502,6 +1502,55 @@ mod tests {
         );
     }
 
+    fn rss_mb() -> Option<u64> {
+        let text = std::fs::read_to_string("/proc/self/status").ok()?;
+        let line = text.lines().find(|line| line.starts_with("VmRSS:"))?;
+        let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+        Some(kb / 1024)
+    }
+
+    #[tokio::test]
+    #[ignore = "timing test: run with --release -- --ignored --nocapture"]
+    async fn a_hundred_thousand_songs_load_under_the_budget() {
+        let mut source = FakeSource::new();
+        source.album_page = 500;
+        source.song_page = 500;
+        source.folders = vec![library(1, "One"), library(2, "Two")];
+        let mut songs = Vec::with_capacity(100_000);
+        for a in 0..10_000 {
+            let album_id = format!("a{a}");
+            let folder = if a % 2 == 0 { 1 } else { 2 };
+            source
+                .albums
+                .entry(folder)
+                .or_default()
+                .push(album(&album_id, "ar1", "Album"));
+            for n in 0..10 {
+                let mut song = song(&format!("s{a}-{n}"), &album_id, "Title");
+                song.library_id = folder;
+                songs.push(song);
+            }
+        }
+        source.set_songs(songs);
+        let library = Library::session().unwrap();
+
+        let started = Instant::now();
+        let report = run(&library, &source, |_| {}).await.expect("load");
+        let elapsed = started.elapsed();
+        let rss = rss_mb();
+        println!(
+            "100k load: {:?}, {} songs, {} song pages, {} album pages, rss {:?} MB",
+            elapsed,
+            report.songs,
+            source.song_calls(),
+            source.album_calls(),
+            rss
+        );
+        assert_eq!(report.songs, 100_000);
+        assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
+        assert!(rss.is_none_or(|mb| mb < 400), "{rss:?} MB");
+    }
+
     // ---- fixture (Docker) -------------------------------------------------
 
     struct Env {

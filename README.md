@@ -4,7 +4,7 @@ A Navidrome desktop player with an Android remote.
 
 The workspace currently opens a GPUI desktop window and an unpaired Flutter
 remote. The [project plan](docs/plan-gpui-navidrome-desktop-player-with-android-remote.md)
-covers playback, library sync, smart playlists, and phone pairing.
+covers playback, library loading, smart playlists, and phone pairing.
 
 ## Desktop
 
