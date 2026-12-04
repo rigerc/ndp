@@ -238,19 +238,21 @@ systems.
 
 **2.3 Session library and loader.** The catalog lives in an in-memory SQLite
 database for the length of a session; nothing is written to disk. A load reads
-folders and artists, `getAlbumList2` pages of 500 for albums, `search3` with an
-empty query, 500 a page, for songs, then playlists. Song tags come from
-`genres`, `moods` and `displayComposer`, so smart rules on genre, mood and
-composer work without the native listing. Each page lands as it arrives and
-fills the sidebar; a reload upserts and then drops rows the server no longer
-has, in one final transaction, so the screen never blanks. A load runs when
-the account connects and when the user asks for one; there is no refresh
-timer. There is no delta, prune, cursor, watermark, outbox or 15-minute tick.
-About 230 requests for 97,000 songs, and the `/rest` calls move to the
-`opensubsonic` crate. The architecture, the crate evaluation and the phases
-are in [the decision record](decisions/session-library.md). Artwork goes to a
-disk cache keyed by cover ID and size, decoded with `image`, capped and
-cleared at startup.
+folders and artists, pages `getAlbumList2` 500 at a time per selected folder so
+every album carries its library id, then reads songs with `search3` and an
+empty query, 500 a page; each song takes its library id from its album. Song
+tags come from `genres`, `moods` and `displayComposer`, so smart rules on
+genre, mood and composer work without the native listing. Each page lands as
+it arrives and fills the sidebar; a reload upserts and then drops rows the
+server no longer has, in one final transaction, so the screen never blanks. A
+load runs when the account connects and when the user asks for one; there is
+no refresh timer. There is no delta, prune, cursor, watermark, outbox or
+15-minute tick. About 260 requests for 97,000 songs in two folders, and the
+`/rest` calls move to the `opensubsonic` crate. The architecture, the crate
+evaluation, the comparison with other clients and the phases are in
+[the decision record](decisions/session-library.md). Artwork goes to a disk
+cache keyed by cover ID and size, decoded with `image`, capped and cleared at
+startup.
 *Done when* a 100,000-song server fills a fresh session in under 30 seconds
 and under 400 MB, first rows appear while later pages load, a reload never
 shows an empty library, no `library.sqlite3` is created, and launching without
@@ -351,16 +353,18 @@ mockup.
 
 **3.2 Playlists.** Load regular playlists, show them in the sidebar, and add
 "Add to playlist" to song and album menus. Create, update and delete call
-`/rest`; after a change, reload the playlist list.
+`/rest`; add songs in batches of 150 so the URL stays under a proxy's limit,
+and reload the playlist list after a change.
 
 **3.3 Synced lyrics.** `getLyricsBySongId` when listed, otherwise
 `getLyrics`. The current line follows the playhead anchor. Show "Lyrics are
 unavailable for this track." when there are none, as the mockup does.
 
 **3.4 Multiple libraries.** The breadcrumb's **All libraries** opens a picker.
-The loader scopes `getArtists`, `getAlbumList2` and `search3` with
-`musicFolderId`; the filter also applies to lists, search and smart playlist
-preview, and is kept in settings.
+The loader pages albums per selected folder so each album carries its library
+id, reads artists once, and reads songs unscoped when all folders are selected
+(per folder for a subset). The filter also applies to lists, search and smart
+playlist preview, and is kept in settings.
 
 **3.5 Smart playlist model.** Implement `Criteria`, `Expr`, `Field` and `Op`
 from the architecture plan, with hand-written serde for Navidrome's
@@ -388,10 +392,11 @@ from the architecture plan. Warn when an `inPlaylist` target is private.
 *Done when* the preview updates within 100 ms of a keystroke on a 100,000-song
 library.
 
-**3.8 Save and export.** Save through `POST` and `PUT /api/playlist` with the
-`rules` object. When the native API is unavailable or refuses the write, offer
-an `.nsp` export instead. New playlists appear in the sidebar at once, as in
-the mockup.
+**3.8 Save and export.** Offer smart editing only when the server answers
+Navidrome's `/api/playlist`; save through `POST` and `PUT` with the `rules`
+object. A 401, 403, 404, 409 or 422 is shown as the refusal it is. When the
+native API is unavailable, offer an `.nsp` export instead. New playlists
+appear in the sidebar at once, as in the mockup.
 
 **3.9 Settings.** Server and account details, the list of API v1 grants with
 Revoke, the library filter default, the output device, and ReplayGain mode

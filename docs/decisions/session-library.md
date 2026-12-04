@@ -47,18 +47,54 @@ session load can use the standard `search3` listing, which returns 200 at
 offset 50,500 on the same version (measured against the fixture), and never
 needs the native listing at all.
 
-## What Sonora does
+## What other clients do
 
-Sonora is the closest prior art: it keeps no server catalog on disk. Each
-shelf loads its parts from the provider into memory, pages of 500, and a reload
-re-reads the server. It has no delta, prune, cursor or outbox, and its request
-count for this library is about 230 per reload.
+Read on 4 December 2026 from Sonora, navidrome-rs, subsonic-duplicates and
+Hiphile, with muscx and smyx checked for how they talk to a server.
 
-We keep one thing Sonora does not need: SQL. The screens already speak in
-sorts, filters, facets and smart-playlist rules, and those are SQL-shaped.
-Replacing SQLite with hand-written Rust collections would mean rebuilding
-query, search, facets and the smart evaluator for no user-visible gain. An
-in-memory SQLite database gives the same behavior with no file.
+| Project | Catalog | Bulk read | Refresh | Smart playlists |
+| --- | --- | --- | --- | --- |
+| Sonora | `Vec`s in memory, no DB | `getAlbumList2` 500 a page + `search3("")` 500 a page | when a shelf loads, or on request | `/api/playlist`, gated to Navidrome ≥ 0.64 |
+| navidrome-rs | none; per-screen calls | albums 500 a page; tracks on `getAlbum` when an album opens | when a screen loads | none |
+| subsonic-duplicates | `Vec` in memory | `search3("")` 500 a page, stops on a short page | one-shot | none |
+| Hiphile | SQLite file per server, `generation` column | albums and artists 500 a page; album songs fetched lazily and flagged `songs_cached` | `getScanStatus`, 24 h stale fallback | none |
+| Segue (this plan) | SQLite `:memory:` | albums per folder + one unscoped `search3` | connect, manual, own changes | `/api/playlist`, gated |
+
+Sonora is the closest prior art: it keeps no server catalog on disk, each
+shelf loads its parts from the provider into memory, and a reload re-reads the
+server. It has no delta, prune, cursor or outbox, and its request count for
+this library is about 230 per reload.
+
+Hiphile shows the other end: a SQLite file per server, a `generation` column
+instead of a delete pass, and album songs cached only when an album is opened.
+Its catalog outlives a session; we take the schema and the lazy idea without
+the file.
+
+We keep SQL where Sonora keeps `Vec`s. The screens already speak in sorts,
+filters, facets and smart-playlist rules, and those are SQL-shaped. Replacing
+SQLite with hand-written Rust collections would mean rebuilding query, search,
+facets and the smart evaluator for no user-visible gain. An in-memory SQLite
+database gives the same behavior with no file.
+
+### What we take from them
+
+- **`search3` is the right song source.** It carries `playCount`, `userRating`
+  and the OpenSubsonic tags, which `getAlbum` omits on some servers
+  (subsonic-duplicates makes the same call for the same reason).
+- **Only an empty page ends a walk.** Sonora's `Paged` also tracks ids and
+  stops when a page repeats, which catches a server that ignores `offset`; the
+  loader does both.
+- **Gate smart playlists on the server.** Sonora only offers editing on
+  Navidrome ≥ 0.64, the contract it verified, and maps 401/403/404/409/422 to
+  specific messages. Segue should do the same instead of assuming `/api`.
+- **Chunk big playlist writes.** Sonora sends playlist ids as a form body when
+  the server lists `formPost`, because a long list overflows a GET URL. Segue
+  drops `formPost`, so adding songs must batch ids; 150 per request keeps the
+  URL under the 8 KB a proxy such as nginx accepts, the ceiling Sonora uses
+  for its subtitle lookups.
+- **Do not take the fork.** Sonora runs `sonorahq/opensubsonic-rs` because it
+  needs several `musicFolderId` values in one request. Paging albums per
+  folder (below) avoids that patch and keeps the upstream crate.
 
 ## opensubsonic 0.7.1
 
@@ -136,14 +172,18 @@ Navidrome /api   ──native (playlists)───┤
 ### The load
 
 1. `getMusicFolders` → libraries.
-2. `getArtists` (one call per selected folder, or one when unscoped) → artists.
-3. `getAlbumList2(alphabeticalByName)`, 500 a page → albums.
-4. `search3("")`, 500 a page, `artistCount=0`, `albumCount=0` → songs. Song
-   tags come from `genres`, `moods` and `displayComposer`; that keeps smart
-   rules on genre, mood and composer working without the native listing.
-   This needs an OpenSubsonic server that answers an empty query with the whole
-   library, as Navidrome does; a plain Subsonic server without it cannot be
-   read in bulk and is out of scope for now.
+2. `getArtists` once, unscoped. Artists carry no library id; the views scope
+   them through their albums and songs.
+3. `getAlbumList2(alphabeticalByName)`, 500 a page, once per selected folder,
+   so every album row carries the right `library_id`.
+4. `search3("")`, 500 a page, `artistCount=0`, `albumCount=0` → songs. One
+   unscoped pass when every folder is selected; one pass per folder when the
+   account is scoped to a subset. Each song takes its `library_id` from its
+   album, which step 3 already wrote. Tags come from `genres`, `moods` and
+   `displayComposer`, so smart rules on genre, mood and composer work without
+   the native listing. This needs an OpenSubsonic server that answers an empty
+   query with the whole library, as Navidrome does; a plain Subsonic server
+   without it cannot be read in bulk and is out of scope for now.
 5. `getPlaylists`, then `getPlaylist` per playlist → playlists and entries.
 6. `/api/playlist` when the native API answers → `smart` flag and rules.
 7. One SQL pass to fill album `size` and recompute `song_count`/`duration`, as
@@ -153,19 +193,22 @@ Each page is upserted as it arrives, so the sidebar counts and the first rows
 appear while later pages are still loading. On a failure the load stops, keeps
 what arrived, and reports the error with a Retry action.
 
-Request budget for 97,574 songs and 14,635 albums:
+Request budget for 97,574 songs and 14,635 albums in two folders:
 
 | Call | Requests |
 | --- | --- |
-| folders, artists | 2 |
-| `getAlbumList2` | 30 |
-| `search3` | 196 |
+| folders | 1 |
+| artists | 1 |
+| `getAlbumList2`, per folder | 60 |
+| `search3`, unscoped | 196 |
 | playlists | 1 + one per playlist |
 | smart rules | 1 |
-| **total** | **~230 + playlists** |
+| **total** | **~260 + playlists** |
 
-That is about 65× fewer than the 14,900 requests the first implementation
-made, and the same shape as Sonora.
+A subset of folders means `search3` per folder instead of one pass; two
+folders then cost about 450 requests. That is still more than 50× fewer than
+the 14,900 requests the first implementation made, and close to Sonora's
+shape.
 
 ### Refresh
 
@@ -198,6 +241,13 @@ directly:
 against the session database, so nothing changes in the editor. Creating and
 updating a smart playlist still uses `/api/playlist`, because Subsonic has no
 rules field.
+
+Editing is offered only when the server is a Navidrome that answers
+`/api/playlist`; Sonora gates the same feature at 0.64, the contract it
+verified. A refusal is shown as what it is: 401 the sign-in, 403 someone else's
+playlist, 404 a deleted one, 409 a server-managed playlist, 422 rules the
+server could not read. When the API is missing, the editor still previews and
+exports `.nsp`, but saving goes through the export path.
 
 ### Artwork
 
@@ -232,13 +282,17 @@ Sizes follow the implementation plan: S under a day, M a few days, L a week.
 ### R0 — Crate spike (S)
 
 Add `opensubsonic = "0.7"` to `ndp-navidrome`. Build a small harness against
-the Docker fixture: token auth, API key auth, `search3` with moods, album list,
-playlists, cover bytes, stream URL through the existing `stream-download`
-reader.
+the Docker fixture: token auth, API key auth, `search3` with moods,
+`getAlbumList2` per folder, playlists, cover bytes, stream URL through the
+existing `stream-download` reader.
 
 *Done when* the harness loads the fixture's 40 songs and plays one through the
-crate's `stream_url`; a `constants`/notes file records the exact methods and
-the two gaps (no native, no `formPost`).
+crate's `stream_url`; it confirms the workspace's rustls provider matches the
+crate's default feature (both aws-lc-rs here), that `search3` carries
+`playCount`/`userRating`, and that per-folder album pages give each song the
+right library id on 0.65.0 and 0.64.2. A notes file records the methods and the
+gaps (no native API, no `formPost`, one `musicFolderId` per request, no
+`lastScan` in `ScanStatus`).
 
 ### R1 — Session library (M)
 
@@ -247,7 +301,8 @@ the two gaps (no native, no `formPost`).
   fingerprint methods.
 - Delete `library/src/sync.rs` and its tests.
 - Add `core/src/load.rs` with the paged loader, page retries, stall detection
-  (an all-seen page stops the walk) and end-of-load reconciliation.
+  (an all-seen page stops the walk), per-folder album pages, the album join
+  that fills `songs.library_id`, and end-of-load reconciliation.
 - Keep `upsert_*`, queries, FTS, smart SQL, artwork.
 
 *Done when* a fixture load fills the same counts as today, a second load into
@@ -330,17 +385,27 @@ browses after the desktop finishes loading.
 
 ## Risks
 
-- **Load time at startup.** ~230 sequential requests. Mitigation: pages land as
-  they arrive, so the UI is usable early; measure and add two or three
-  concurrent streams if needed. The SQLite writer stays single.
+- **Load time at startup.** ~260 sequential requests for two folders, ~450
+  when a subset is scoped. Mitigation: pages land as they arrive, so the UI is
+  usable early; measure and add two or three concurrent streams if needed. The
+  SQLite writer stays single.
+- **Library ids.** `search3` has no library id, so songs take theirs from
+  their album, which means the album pages must load first. A song whose album
+  is not in the list keeps the only selected library's id; with several
+  folders it is logged and skipped rather than guessed.
+- **Playlist writes without `formPost`.** Long id lists can pass a proxy's URL
+  limit. Batch `songIdToAdd`/`songId` at 150 ids per request, under the 8 KB a
+  proxy such as nginx accepts by default.
 - **Memory.** SQLite plus FTS for 97k songs is the unknown. Measure in R1; if
   it is too large, drop the FTS tables and use the server's `search3` for the
   palette.
 - **FTS build cost.** Triggers index every inserted row. If a full load spends
   seconds there, load with triggers off and build the FTS tables once at the
   end.
-- **Crate maturity.** 0.7.x, one maintainer. Pin `0.7`, wrap it, and keep the
-  wire-mapping tests so a regression is visible.
+- **Crate maturity.** 0.7.x, one maintainer, and few published users: Sonora
+  runs a fork for multi-folder requests, navidrome-rs and subsonic-duplicates
+  wrap the crate, muscx and smyx hand-roll their own. Pin `0.7`, wrap it, keep
+  the wire-mapping tests, and stay on upstream by paging albums per folder.
 - **Lost fields.** No `updatedAt`, no arbitrary tags, no `sort_album` on
   `Child`. Rules on `datemodified` stop matching; custom tags outside
   genre/mood/composer are not visible to smart rules.
