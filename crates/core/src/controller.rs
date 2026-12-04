@@ -1617,7 +1617,6 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(submission_count(&server).await, 1, "submitted exactly once");
         assert_eq!(h.ctx.library.song("a").unwrap().unwrap().play_count, 1);
-        assert_eq!(h.ctx.library.outbox_len().unwrap(), 0, "no outbox");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1629,7 +1628,6 @@ mod tests {
         h.wait("a plays", playing).await;
         h.run(PlayerCommand::Next).await.unwrap();
         h.wait("b plays", now_playing_is("b")).await;
-        assert_eq!(h.ctx.library.outbox_len().unwrap(), 0);
         assert_eq!(h.ctx.library.song("a").unwrap().unwrap().play_count, 0);
     }
 
@@ -1666,7 +1664,6 @@ mod tests {
         let row = h.ctx.library.song("a").unwrap().unwrap();
         assert!(row.loved);
         assert_eq!(row.rating, 4);
-        assert_eq!(h.ctx.library.outbox_len().unwrap(), 0, "no outbox write");
         h.wait("song changed", |e| {
             matches!(e, Event::Library(crate::events::LibraryEvent::SongChanged { id }) if id == "a")
         })
@@ -1707,7 +1704,6 @@ mod tests {
         assert_eq!(row.rating, 4);
         assert_eq!(route_count(&server, "/rest/star").await, 1);
         assert_eq!(route_count(&server, "/rest/setRating").await, 1);
-        assert_eq!(h.ctx.library.outbox_len().unwrap(), 0, "no outbox write");
     }
 
     #[tokio::test(flavor = "multi_thread")]

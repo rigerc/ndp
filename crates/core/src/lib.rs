@@ -29,15 +29,13 @@
 //!
 //! * `controller`: owns the [`QueueModel`] and the audio engine; gapless
 //!   pre-loading, transcode fallback, scrobble tracking, queue saving.
-//! * `sync`, `catalog`: runs `ndp-library`'s syncer against the server.
-//! * `outbox`: delivers scrobbles, stars and ratings in order with back-off.
+//! * `load`: fills the session library from the server, paged and retried.
 //! * `account`: sign-in, reconnect, secrets (see its docs for the auth
 //!   caveats).
 //! * [`PersistedSettings`]: settings and paired devices as JSON, written
 //!   atomically.
 
 mod account;
-mod catalog;
 mod command;
 mod controller;
 mod core;
@@ -46,7 +44,6 @@ mod dto;
 mod error;
 mod events;
 mod load;
-mod outbox;
 mod queue;
 mod read;
 mod resolve;
@@ -56,7 +53,6 @@ mod session;
 mod settings;
 mod source;
 mod state;
-mod sync;
 #[cfg(test)]
 mod test_support;
 

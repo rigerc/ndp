@@ -24,7 +24,7 @@ use crate::secrets::SecretStore;
 use crate::settings::{PairedDevice, PersistedSettings};
 use crate::source::{NavidromeProvider, SourceProvider};
 use crate::state::{DeviceInfo, OutputInfo, Snapshot, StateWatchers, unix_ms_now};
-use crate::{account, outbox, resolve};
+use crate::{account, resolve};
 
 /// What [`Core::start`] needs from the app.
 pub struct CoreConfig {
@@ -105,7 +105,6 @@ impl Core {
         let restored = controller::load_saved_queue(&ctx);
         controller::spawn(ctx.clone(), rx, tx, engine, provider, Start { restored });
         ctx.refresh_library_state();
-        ctx.rt.spawn(outbox::worker(ctx.clone()));
         account::restore(&ctx);
         Ok(CoreHandle {
             inner: Arc::new(HandleInner {
@@ -364,7 +363,6 @@ async fn finish(ctx: &Arc<Ctx>) {
     ctx.shutting_down.store(true, Ordering::Release);
     ctx.load_cancel.store(true, Ordering::Release);
     ctx.shutdown_wake.notify_waiters();
-    ctx.syncer.cancel_handle().store(true, Ordering::Relaxed);
     let (done, wait) = oneshot::channel();
     if ctx.player.send(CtlMsg::Shutdown(done)).is_ok() {
         let _ = tokio::time::timeout(Duration::from_secs(8), wait).await;

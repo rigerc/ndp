@@ -1,4 +1,4 @@
-//! The [`Library`] handle: the session connection, writes, outbox, raw SQL.
+//! The [`Library`] handle: the session connection, writes and raw SQL.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -9,39 +9,12 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_i
 
 use crate::error::{Error, Result};
 use crate::model::{
-    AlbumFingerprint, AlbumRecord, ArtistRecord, LibraryRecord, PlaylistRecord, SONG_COLUMNS,
-    SongFlags, SongRecord, SongRow,
+    AlbumRecord, ArtistRecord, LibraryRecord, PlaylistRecord, SONG_COLUMNS, SongFlags, SongRecord,
+    SongRow,
 };
 
 /// The schema applied to a fresh session database.
 const SCHEMA: &str = include_str!("../schema.sql");
-
-/// Kinds of pending server writes kept in the outbox.
-pub mod outbox_kind {
-    /// A scrobble (play report).
-    pub const SCROBBLE: &str = "scrobble";
-    /// A star or unstar.
-    pub const STAR: &str = "star";
-    /// A rating change.
-    pub const RATING: &str = "rating";
-}
-
-/// A pending server write.
-#[derive(Debug, Clone, PartialEq)]
-pub struct OutboxEntry {
-    /// Row id, pass to [`Library::outbox_ack`].
-    pub id: i64,
-    /// Kind, see [`outbox_kind`].
-    pub kind: String,
-    /// JSON payload owned by the caller.
-    pub payload: serde_json::Value,
-    /// Song (or other item) the write concerns.
-    pub subject_id: Option<String>,
-    /// When it was queued (ISO-8601 UTC).
-    pub created_at: String,
-    /// Failed delivery attempts so far.
-    pub attempts: i64,
-}
 
 /// The session copy of the Navidrome library.
 ///
@@ -96,7 +69,7 @@ impl Library {
     /// Deletes every catalog row, leaving the schema in place.
     pub fn clear(&self) -> Result<()> {
         self.transaction(|tx| {
-            // Children before parents, then the engine's own state.
+            // Children before parents.
             for table in [
                 "playlist_songs",
                 "playlists",
@@ -105,8 +78,6 @@ impl Library {
                 "albums",
                 "artists",
                 "libraries",
-                "sync_state",
-                "outbox",
             ] {
                 tx.execute(&format!("DELETE FROM {table}"), [])?;
             }
@@ -125,54 +96,7 @@ impl Library {
         })
     }
 
-    // ---- sync_state ------------------------------------------------------
-
-    /// Reads a `sync_state` value.
-    pub fn state_get(&self, key: &str) -> Result<Option<String>> {
-        self.read(|c| {
-            Ok(
-                c.query_row("SELECT value FROM sync_state WHERE key = ?1", [key], |r| {
-                    r.get(0)
-                })
-                .optional()?,
-            )
-        })
-    }
-
-    /// Writes a `sync_state` value.
-    pub fn state_set(&self, key: &str, value: &str) -> Result<()> {
-        self.write(|c| {
-            c.execute(
-                "INSERT INTO sync_state (key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                [key, value],
-            )?;
-            Ok(())
-        })
-    }
-
-    /// Writes a `sync_state` timestamp `seconds` from now.
-    pub fn state_set_after(&self, key: &str, seconds: i64) -> Result<()> {
-        self.write(|c| {
-            c.execute(
-                "INSERT INTO sync_state (key, value)
-                 VALUES (?1, strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?2))
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![key, format!("{seconds:+} seconds")],
-            )?;
-            Ok(())
-        })
-    }
-
-    /// Removes a `sync_state` value.
-    pub fn state_delete(&self, key: &str) -> Result<()> {
-        self.write(|c| {
-            c.execute("DELETE FROM sync_state WHERE key = ?1", [key])?;
-            Ok(())
-        })
-    }
-
-    // ---- upserts used by sync --------------------------------------------
+    // ---- upserts used by the loader --------------------------------------
 
     /// Replaces the set of libraries.
     pub fn upsert_libraries(&self, libraries: &[LibraryRecord]) -> Result<()> {
@@ -264,39 +188,20 @@ impl Library {
         })
     }
 
-    /// Inserts or updates songs and their tags. Ratings, stars and play
-    /// counts with a pending outbox write are kept (the server has not seen
-    /// them yet). Albums and artists that are missing locally are created
-    /// from the song fields.
+    /// Inserts or updates songs and their tags. Albums and artists that are
+    /// missing locally are created from the song fields.
     pub fn upsert_songs(&self, songs: &[SongRecord]) -> Result<()> {
-        self.upsert_songs_inner(songs, false)
-    }
-
-    /// Inserts or updates songs, but leaves the tag rows of songs that already
-    /// exist alone. `getAlbum` carries only genre tags, so the album refresh
-    /// uses this to avoid replacing the richer tags a bulk listing wrote.
-    /// New songs still get the tags this record carries.
-    pub fn upsert_songs_keep_tags(&self, songs: &[SongRecord]) -> Result<()> {
-        self.upsert_songs_inner(songs, true)
-    }
-
-    fn upsert_songs_inner(&self, songs: &[SongRecord], keep_tags: bool) -> Result<()> {
         self.transaction(|tx| {
             let mut st = tx.prepare_cached(song_upsert_sql())?;
-            let mut exists =
-                tx.prepare_cached("SELECT EXISTS (SELECT 1 FROM songs WHERE id = ?1)")?;
             let mut del_tags = tx.prepare_cached("DELETE FROM song_tags WHERE song_id = ?1")?;
             let mut ins_tag = tx.prepare_cached(
                 "INSERT INTO song_tags (song_id, name, value) VALUES (?1, ?2, ?3)",
             )?;
             for s in songs {
-                let fresh = !exists.query_row([&s.id], |r| r.get::<_, bool>(0))?;
                 st.execute(params_from_iter(s.params()))?;
-                if !keep_tags || fresh {
-                    del_tags.execute([&s.id])?;
-                    for (name, value) in &s.tags {
-                        ins_tag.execute(params![s.id, name.to_lowercase(), value])?;
-                    }
+                del_tags.execute([&s.id])?;
+                for (name, value) in &s.tags {
+                    ins_tag.execute(params![s.id, name.to_lowercase(), value])?;
                 }
                 ensure_artist(tx, s.artist_id.as_deref(), s.artist.as_deref())?;
                 if let Some(album_id) = &s.album_id {
@@ -321,24 +226,6 @@ impl Library {
                 }
             }
             Ok(())
-        })
-    }
-
-    /// The album fields a refresh compares with the server's entries.
-    pub fn album_fingerprints(&self) -> Result<HashMap<String, AlbumFingerprint>> {
-        self.read(|c| {
-            let mut st = c.prepare("SELECT id, song_count, duration, cover_art FROM albums")?;
-            let rows = st.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    AlbumFingerprint {
-                        song_count: r.get(1)?,
-                        duration: r.get(2)?,
-                        cover_art: r.get(3)?,
-                    },
-                ))
-            })?;
-            Ok(rows.collect::<std::result::Result<HashMap<_, _>, _>>()?)
         })
     }
 
@@ -404,62 +291,6 @@ impl Library {
                 [keep],
             )?;
             Ok(())
-        })
-    }
-
-    /// Ids of songs that are not marked missing.
-    pub fn present_song_ids(&self) -> Result<Vec<String>> {
-        self.read(|c| {
-            let mut st = c.prepare("SELECT id FROM songs WHERE missing = 0")?;
-            let ids = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
-            Ok(ids)
-        })
-    }
-
-    /// Marks songs not in `server_ids` as missing, removes songs that have
-    /// been missing for more than a week, and drops albums and artists left
-    /// without songs. Returns the number of songs newly marked missing.
-    pub fn prune_songs(&self, server_ids: &[String]) -> Result<usize> {
-        self.transaction(|tx| {
-            tx.execute_batch(
-                "CREATE TEMP TABLE IF NOT EXISTS server_ids (id TEXT PRIMARY KEY) WITHOUT ROWID;
-                 DELETE FROM server_ids;",
-            )?;
-            {
-                let mut ins = tx.prepare_cached("INSERT OR IGNORE INTO temp.server_ids VALUES (?1)")?;
-                for id in server_ids {
-                    ins.execute([id])?;
-                }
-            }
-            let marked = tx.execute(
-                "UPDATE songs SET missing = 1,
-                   missing_since = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-                 WHERE missing = 0 AND id NOT IN (SELECT id FROM temp.server_ids)",
-                [],
-            )?;
-            tx.execute(
-                "DELETE FROM song_tags WHERE song_id IN (SELECT id FROM songs WHERE missing = 1
-                   AND missing_since < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-7 days'))",
-                [],
-            )?;
-            tx.execute(
-                "DELETE FROM songs WHERE missing = 1
-                   AND missing_since < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-7 days')",
-                [],
-            )?;
-            tx.execute(
-                "DELETE FROM albums WHERE NOT EXISTS
-                   (SELECT 1 FROM songs WHERE songs.album_id = albums.id AND songs.missing = 0)",
-                [],
-            )?;
-            tx.execute(
-                "DELETE FROM artists WHERE
-                   NOT EXISTS (SELECT 1 FROM albums WHERE albums.artist_id = artists.id)
-                   AND NOT EXISTS (SELECT 1 FROM songs WHERE songs.artist_id = artists.id AND songs.missing = 0)",
-                [],
-            )?;
-            tx.execute("DROP TABLE temp.server_ids", [])?;
-            Ok(marked)
         })
     }
 
@@ -563,71 +394,6 @@ impl Library {
         })
     }
 
-    // ---- outbox ----------------------------------------------------------
-
-    /// Queues a server write. Returns the outbox id.
-    pub fn outbox_enqueue(
-        &self,
-        kind: &str,
-        payload: &serde_json::Value,
-        subject_id: Option<&str>,
-    ) -> Result<i64> {
-        let payload = serde_json::to_string(payload)?;
-        self.write(|c| {
-            c.execute(
-                "INSERT INTO outbox (kind, payload, subject_id) VALUES (?1, ?2, ?3)",
-                params![kind, payload, subject_id],
-            )?;
-            Ok(c.last_insert_rowid())
-        })
-    }
-
-    /// The oldest pending writes, oldest first.
-    pub fn outbox_peek(&self, limit: u32) -> Result<Vec<OutboxEntry>> {
-        self.read(|c| {
-            let mut st = c.prepare(
-                "SELECT id, kind, payload, subject_id, created_at, attempts
-                 FROM outbox ORDER BY id LIMIT ?1",
-            )?;
-            let rows = st.query_map([limit], |r| {
-                let payload: String = r.get(2)?;
-                Ok(OutboxEntry {
-                    id: r.get(0)?,
-                    kind: r.get(1)?,
-                    payload: serde_json::from_str(&payload).unwrap_or(serde_json::Value::Null),
-                    subject_id: r.get(3)?,
-                    created_at: r.get(4)?,
-                    attempts: r.get(5)?,
-                })
-            })?;
-            Ok(rows.collect::<Result<_, _>>()?)
-        })
-    }
-
-    /// Removes a delivered write.
-    pub fn outbox_ack(&self, id: i64) -> Result<()> {
-        self.write(|c| {
-            c.execute("DELETE FROM outbox WHERE id = ?1", [id])?;
-            Ok(())
-        })
-    }
-
-    /// Records a failed delivery attempt and returns the new attempt count.
-    pub fn outbox_bump_attempts(&self, id: i64) -> Result<i64> {
-        self.write(|c| {
-            Ok(c.query_row(
-                "UPDATE outbox SET attempts = attempts + 1 WHERE id = ?1 RETURNING attempts",
-                [id],
-                |r| r.get(0),
-            )?)
-        })
-    }
-
-    /// Number of pending writes.
-    pub fn outbox_len(&self) -> Result<i64> {
-        self.read(|c| Ok(c.query_row("SELECT COUNT(*) FROM outbox", [], |r| r.get(0))?))
-    }
-
     // ---- raw SQL for the smart playlist compiler -------------------------
 
     /// Runs smart playlist SQL (written against `smart_songs AS s`) and
@@ -685,8 +451,8 @@ fn ensure_artist(tx: &Transaction<'_>, id: Option<&str>, name: Option<&str>) -> 
     Ok(())
 }
 
-/// Upsert SQL for songs. Fields with a pending outbox write keep their local
-/// value so a sync cannot undo an optimistic edit.
+/// Upsert SQL for songs. Every restored row is written with `missing = 0`;
+/// reconciliation deletes rows the server no longer has.
 fn song_upsert_sql() -> &'static str {
     static SQL: OnceLock<String> = OnceLock::new();
     SQL.get_or_init(|| {
@@ -695,32 +461,14 @@ fn song_upsert_sql() -> &'static str {
             .map(|i| format!("?{i}"))
             .collect::<Vec<_>>()
             .join(", ");
-        let pending = |kinds: &str| {
-            format!(
-                "EXISTS (SELECT 1 FROM outbox WHERE outbox.subject_id = songs.id AND outbox.kind IN ({kinds}))"
-            )
-        };
         let sets = SONG_COLUMNS
             .iter()
             .filter(|c| **c != "id")
-            .map(|c| {
-                let guard = match *c {
-                    "rating" | "rated_at" => Some(pending("'rating'")),
-                    "loved" | "loved_at" => Some(pending("'star'")),
-                    "play_count" | "last_played" => Some(pending("'scrobble'")),
-                    _ => None,
-                };
-                match guard {
-                    Some(g) => format!("{c} = CASE WHEN {g} THEN songs.{c} ELSE excluded.{c} END"),
-                    None => format!("{c} = excluded.{c}"),
-                }
-            })
+            .map(|c| format!("{c} = excluded.{c}"))
             .chain(["missing = 0".to_owned(), "missing_since = NULL".to_owned()])
             .collect::<Vec<_>>()
             .join(", ");
-        format!(
-            "INSERT INTO songs ({cols}) VALUES ({marks}) ON CONFLICT(id) DO UPDATE SET {sets}"
-        )
+        format!("INSERT INTO songs ({cols}) VALUES ({marks}) ON CONFLICT(id) DO UPDATE SET {sets}")
     })
 }
 

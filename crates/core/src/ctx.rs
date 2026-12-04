@@ -5,8 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use ndp_library::{ArtworkCache, Library, LibraryFilter, Syncer};
-use serde_json::Value;
+use ndp_library::{ArtworkCache, Library, LibraryFilter};
 use tokio::sync::{Notify, mpsc};
 
 use crate::controller::CtlMsg;
@@ -20,12 +19,6 @@ use crate::state::{
     QueueState, RemoteState,
 };
 
-/// Key of the last successful sync in the library's `sync_state` table.
-///
-/// Kept while the old sync engine is still compiled; the session load records
-/// its time in [`Ctx::loaded_at`] instead.
-pub(crate) const LAST_SYNC_KEY: &str = ndp_library::LAST_SYNC;
-
 pub(crate) struct Ctx {
     pub config_dir: PathBuf,
     pub data_dir: PathBuf,
@@ -38,14 +31,12 @@ pub(crate) struct Ctx {
     pub session: SessionSlot,
     pub player: mpsc::UnboundedSender<CtlMsg>,
     pub rt: tokio::runtime::Handle,
-    pub syncer: Syncer,
     /// Held for the length of one session load. A second load returns at once.
     pub load_lock: tokio::sync::Mutex<()>,
     /// Set to stop a running load between pages.
     pub load_cancel: AtomicBool,
     /// When the last successful load finished (ISO-8601 UTC), kept in memory.
     pub loaded_at: Mutex<Option<String>>,
-    pub outbox_wake: Notify,
     /// Bumped whenever a connection attempt starts or the account changes, so
     /// older retry loops notice they are stale.
     pub account_epoch: AtomicU64,
@@ -107,11 +98,9 @@ impl Ctx {
             session: SessionSlot::default(),
             player: parts.player,
             rt: parts.rt,
-            syncer: Syncer::new(),
             load_lock: tokio::sync::Mutex::new(()),
             load_cancel: AtomicBool::new(false),
             loaded_at: Mutex::new(None),
-            outbox_wake: Notify::new(),
             account_epoch: AtomicU64::new(0),
             settings_dirty: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
@@ -206,14 +195,13 @@ impl Ctx {
             .unwrap_or_else(PoisonError::into_inner) = value;
     }
 
-    /// Re-reads libraries, counts, load time and the outbox size.
+    /// Re-reads libraries, counts and the load time.
     pub fn refresh_library_state(&self) {
         let filter = self.library_filter();
         let libraries = self.library.libraries().unwrap_or_default();
         let counts = self.library.counts(&filter).unwrap_or_default();
         let last = self.loaded_at();
-        // Writes go straight to the server now; the column stays for R4's wire
-        // rename and reads as zero.
+        // Writes go straight to the server; the wire field stays until R4.
         let pending = 0;
         let filter_ids = filter.library_ids;
         self.hub.update_library(|s| {
@@ -234,18 +222,6 @@ impl Ctx {
             s.filter = filter_ids;
             s.outbox_pending = pending;
         });
-    }
-
-    // ---- outbox ----------------------------------------------------------
-
-    /// Queues a server write. Kept while the old outbox worker is compiled;
-    /// R2 no longer calls it.
-    #[allow(dead_code)]
-    pub fn enqueue_outbox(&self, kind: &str, payload: &Value, subject: Option<&str>) -> Result<()> {
-        self.library.outbox_enqueue(kind, payload, subject)?;
-        self.hub.update_library(|s| s.outbox_pending += 1);
-        self.outbox_wake.notify_one();
-        Ok(())
     }
 }
 

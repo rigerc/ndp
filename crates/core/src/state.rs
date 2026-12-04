@@ -219,7 +219,8 @@ pub enum SyncStatus {
     /// A sync is running.
     #[serde(rename_all = "camelCase")]
     Syncing {
-        /// Phase name: `libraries`, `albums`, `songs`, `prune`, `playlists`.
+        /// Phase name: `libraries`, `artists`, `albums`, `songs`, `playlists`,
+        /// `totals`.
         phase: String,
         /// Items done in this phase.
         done: u64,

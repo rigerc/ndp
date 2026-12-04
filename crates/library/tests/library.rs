@@ -1,6 +1,6 @@
-//! Behavior tests for `ndp-library` against an in-memory fake catalog.
+//! Behavior tests for `ndp-library` against an in-memory session catalog.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 
 use ndp_library::*;
@@ -8,45 +8,44 @@ use rusqlite::types::Value;
 
 // ---- fixtures -------------------------------------------------------------
 
-#[derive(Default)]
-struct Catalog {
-    libraries: Vec<LibraryRecord>,
-    albums: Vec<AlbumRecord>,
-    songs: Vec<SongRecord>,
-    playlists: Vec<PlaylistRecord>,
-    incremental: bool,
-    /// Whether the fake can list every song in one paged listing.
-    bulk: bool,
-    /// What `getScanStatus` reports as the last scan's time.
-    marker: Option<String>,
-    /// Requests served, for the walk-shape tests.
-    album_pages: usize,
-    album_reads: usize,
-    song_pages: usize,
-}
+/// Fills `lib` with the catalog the query, smart, search and artwork tests
+/// expect: two libraries, three albums of three songs each, and one playlist.
+fn seed(lib: &Library) {
+    lib.upsert_libraries(&[
+        LibraryRecord {
+            id: 1,
+            name: "Main".into(),
+            path: Some("/music".into()),
+        },
+        LibraryRecord {
+            id: 2,
+            name: "Jazz".into(),
+            path: None,
+        },
+    ])
+    .unwrap();
+    lib.upsert_artists(&[
+        ArtistRecord {
+            id: "ar1".into(),
+            name: "Miles Davis".into(),
+            ..ArtistRecord::default()
+        },
+        ArtistRecord {
+            id: "ar2".into(),
+            name: "The Beatles".into(),
+            ..ArtistRecord::default()
+        },
+        ArtistRecord {
+            id: "ar3".into(),
+            name: "John Coltrane".into(),
+            ..ArtistRecord::default()
+        },
+    ])
+    .unwrap();
 
-struct Fake(Mutex<Catalog>);
-
-impl Fake {
-    fn new(incremental: bool) -> Self {
-        let mut c = Catalog {
-            incremental,
-            bulk: true,
-            libraries: vec![
-                LibraryRecord {
-                    id: 1,
-                    name: "Main".into(),
-                    path: Some("/music".into()),
-                },
-                LibraryRecord {
-                    id: 2,
-                    name: "Jazz".into(),
-                    path: None,
-                },
-            ],
-            ..Catalog::default()
-        };
-        c.add_album(
+    #[allow(clippy::type_complexity)]
+    let albums: [(&str, i64, &str, &str, &str, i64, &str, &str, i64, usize); 3] = [
+        (
             "al1",
             1,
             "Kind of Blue",
@@ -56,8 +55,9 @@ impl Fake {
             "Jazz",
             "flac",
             24,
-        );
-        c.add_album(
+            1,
+        ),
+        (
             "al2",
             1,
             "Abbey Road",
@@ -67,8 +67,9 @@ impl Fake {
             "Rock",
             "mp3",
             16,
-        );
-        c.add_album(
+            2,
+        ),
+        (
             "al3",
             2,
             "Blue Train",
@@ -78,35 +79,15 @@ impl Fake {
             "Jazz",
             "flac",
             16,
-        );
-        c.playlists.push(PlaylistRecord {
-            id: "pl1".into(),
-            name: "Late Night".into(),
-            public: true,
-            song_ids: vec!["al1-2".into(), "al1-1".into()],
-            ..PlaylistRecord::default()
-        });
-        Self(Mutex::new(c))
-    }
-}
-
-impl Catalog {
-    #[allow(clippy::too_many_arguments)]
-    fn add_album(
-        &mut self,
-        id: &str,
-        lib: i64,
-        name: &str,
-        artist: &str,
-        artist_id: &str,
-        year: i64,
-        genre: &str,
-        suffix: &str,
-        depth: i64,
-    ) {
-        self.albums.push(AlbumRecord {
+            3,
+        ),
+    ];
+    let mut album_records = Vec::new();
+    let mut songs = Vec::new();
+    for (id, library_id, name, artist, artist_id, year, genre, suffix, depth, day) in albums {
+        album_records.push(AlbumRecord {
             id: id.into(),
-            library_id: lib,
+            library_id,
             name: name.into(),
             artist: Some(artist.into()),
             artist_id: Some(artist_id.into()),
@@ -115,13 +96,13 @@ impl Catalog {
             song_count: 3,
             duration: 600.0,
             cover_art: Some(format!("al-{id}")),
-            created_at: Some(format!("2024-01-0{}T00:00:00Z", self.albums.len() + 1)),
+            created_at: Some(format!("2024-01-0{day}T00:00:00Z")),
             ..AlbumRecord::default()
         });
         for n in 1..=3 {
-            self.songs.push(SongRecord {
+            songs.push(SongRecord {
                 id: format!("{id}-{n}"),
-                library_id: lib,
+                library_id,
                 title: format!("{name} Track {n}"),
                 album: Some(name.into()),
                 album_id: Some(id.into()),
@@ -148,83 +129,16 @@ impl Catalog {
             });
         }
     }
-}
-
-impl CatalogSource for Fake {
-    fn libraries(&self) -> SourceResult<Vec<LibraryRecord>> {
-        Ok(self.0.lock().unwrap().libraries.clone())
-    }
-    fn albums_page(&self, offset: u32, size: u32) -> SourceResult<Vec<AlbumRecord>> {
-        let mut c = self.0.lock().unwrap();
-        c.album_pages += 1;
-        Ok(c.albums
-            .iter()
-            .skip(offset as usize)
-            .take(size as usize)
-            .cloned()
-            .collect())
-    }
-    fn album_songs(&self, album_id: &str) -> SourceResult<Vec<SongRecord>> {
-        let mut c = self.0.lock().unwrap();
-        c.album_reads += 1;
-        Ok(c.songs
-            .iter()
-            .filter(|s| s.album_id.as_deref() == Some(album_id))
-            .cloned()
-            .collect())
-    }
-    fn songs_page(&self, offset: u32, size: u32) -> SourceResult<Option<SongPage>> {
-        let mut c = self.0.lock().unwrap();
-        if !c.bulk {
-            return Ok(None);
-        }
-        c.song_pages += 1;
-        Ok(Some(SongPage {
-            songs: c
-                .songs
-                .iter()
-                .skip(offset as usize)
-                .take(size as usize)
-                .cloned()
-                .collect(),
-            total: Some(c.songs.len() as u64),
-        }))
-    }
-    fn songs_updated_since(
-        &self,
-        since: &str,
-        offset: u32,
-        size: u32,
-    ) -> SourceResult<Option<Vec<SongRecord>>> {
-        let c = self.0.lock().unwrap();
-        if !c.incremental {
-            return Ok(None);
-        }
-        Ok(Some(
-            c.songs
-                .iter()
-                .filter(|s| s.updated_at.as_deref().unwrap_or("") > since)
-                .skip(offset as usize)
-                .take(size as usize)
-                .cloned()
-                .collect(),
-        ))
-    }
-    fn scan_marker(&self) -> SourceResult<Option<String>> {
-        Ok(self.0.lock().unwrap().marker.clone())
-    }
-    fn playlists(&self) -> SourceResult<Vec<PlaylistRecord>> {
-        Ok(self.0.lock().unwrap().playlists.clone())
-    }
-}
-
-fn synced(incremental: bool) -> (Library, Fake) {
-    let lib = Library::session().unwrap();
-    let fake = Fake::new(incremental);
-    Syncer::new()
-        .run(&lib, &fake, SyncMode::Full, &|_| {})
-        .unwrap();
-    (lib, fake)
+    lib.upsert_albums(&album_records).unwrap();
+    lib.upsert_songs(&songs).unwrap();
+    lib.replace_playlists(&[PlaylistRecord {
+        id: "pl1".into(),
+        name: "Late Night".into(),
+        public: true,
+        song_ids: vec!["al1-2".into(), "al1-1".into()],
+        ..PlaylistRecord::default()
+    }])
+    .unwrap();
 }
 
 const ALL: fn() -> LibraryFilter = LibraryFilter::all;
@@ -245,9 +159,7 @@ fn session_schema_creates_every_table_and_trigger() {
                 "song_tags",
                 "playlists",
                 "playlist_songs",
-                "sync_state",
                 "artwork_cache",
-                "outbox",
                 "smart_songs",
             ] {
                 tx.prepare(&format!("SELECT * FROM {table}"))?;
@@ -288,15 +200,8 @@ fn library_is_send_and_sync() {
 
 #[test]
 fn clear_empties_every_catalog_table_and_queries_still_work() {
-    let (lib, _) = synced(true);
-    lib.state_set("last_sync_at", "2026-01-01T00:00:00Z")
-        .unwrap();
-    lib.outbox_enqueue(
-        outbox_kind::RATING,
-        &serde_json::json!({"id": "al1-1", "rating": 5}),
-        Some("al1-1"),
-    )
-    .unwrap();
+    let lib = Library::session().unwrap();
+    seed(&lib);
     lib.clear().unwrap();
     lib.transaction(|tx| {
         for table in [
@@ -307,8 +212,6 @@ fn clear_empties_every_catalog_table_and_queries_still_work() {
             "albums",
             "artists",
             "libraries",
-            "sync_state",
-            "outbox",
         ] {
             let n: i64 =
                 tx.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))?;
@@ -323,8 +226,6 @@ fn clear_empties_every_catalog_table_and_queries_still_work() {
     assert!(lib.libraries().unwrap().is_empty());
     assert!(lib.playlist_songs("pl1").unwrap().is_empty());
     assert!(lib.song_tags("al1-1").unwrap().is_empty());
-    assert!(lib.state_get("last_sync_at").unwrap().is_none());
-    assert_eq!(lib.outbox_len().unwrap(), 0);
     assert!(
         lib.search("blue", &ALL(), SearchKind::All, 5)
             .unwrap()
@@ -423,7 +324,8 @@ const SMART_COLUMNS: &[&str] = &[
 
 #[test]
 fn smart_songs_view_has_every_contract_column() {
-    let (lib, _) = synced(true);
+    let lib = Library::session().unwrap();
+    seed(&lib);
     let sql = format!(
         "SELECT s.{} FROM smart_songs s WHERE s.id = ?1",
         SMART_COLUMNS.join(", s.")
@@ -446,7 +348,8 @@ fn smart_songs_view_has_every_contract_column() {
 
 #[test]
 fn smart_view_hides_missing_and_joins_album_and_artist_fields() {
-    let (lib, _) = synced(true);
+    let lib = Library::session().unwrap();
+    seed(&lib);
     lib.transaction(|tx| {
         tx.execute(
             "UPDATE albums SET rating = 4, loved = 1 WHERE id = 'al1'",
@@ -473,7 +376,8 @@ fn smart_view_hides_missing_and_joins_album_and_artist_fields() {
 
 #[test]
 fn smart_query_and_count_with_params() {
-    let (lib, _) = synced(true);
+    let lib = Library::session().unwrap();
+    seed(&lib);
     let sql = "SELECT s.id FROM smart_songs s WHERE s.genre = ?1 COLLATE NOCASE AND s.year < ?2 ORDER BY s.id DESC";
     let params = || vec![Value::Text("jazz".into()), Value::Integer(1959)];
     let rows = lib.query_smart(sql, params()).unwrap();
@@ -490,47 +394,6 @@ fn smart_query_and_count_with_params() {
         )
         .unwrap();
     assert_eq!(n, 9);
-}
-
-// ---- sync -----------------------------------------------------------------
-
-#[test]
-fn full_sync_stores_catalog_tags_and_playlists() {
-    let lib = Library::session().unwrap();
-    let fake = Fake::new(true);
-    let phases = Mutex::new(Vec::new());
-    let report = Syncer::new()
-        .run(&lib, &fake, SyncMode::Full, &|p| {
-            phases.lock().unwrap().push(p.phase)
-        })
-        .unwrap();
-    assert_eq!((report.albums, report.songs, report.pruned), (3, 9, 0));
-    let counts = lib.counts(&ALL()).unwrap();
-    assert_eq!(
-        counts,
-        Counts {
-            songs: 9,
-            albums: 3,
-            artists: 3,
-            playlists: 1
-        }
-    );
-    assert_eq!(lib.libraries().unwrap().len(), 2);
-    assert_eq!(
-        lib.song_tags("al1-1").unwrap(),
-        [
-            ("genre".into(), "Jazz".into()),
-            ("mood".into(), "calm".into())
-        ]
-    );
-    let ph = phases.lock().unwrap();
-    assert!(ph.contains(&SyncPhase::Albums) && ph.last() == Some(&SyncPhase::Finished));
-    assert!(lib.state_get("last_sync_at").unwrap().is_some());
-    let songs = lib.playlist_songs("pl1").unwrap();
-    assert_eq!(
-        songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
-        ["al1-2", "al1-1"]
-    );
 }
 
 #[test]
@@ -632,330 +495,12 @@ fn song_record_fields_round_trip() {
     assert_eq!((row.play_count, row.rating), (7, 4));
 }
 
-#[test]
-fn incremental_sync_applies_tag_change_and_new_songs() {
-    let (lib, fake) = synced(true);
-    {
-        let mut c = fake.0.lock().unwrap();
-        let s = c.songs.iter_mut().find(|s| s.id == "al2-1").unwrap();
-        s.genre = Some("Pop".into());
-        s.tags = vec![("genre".into(), "Pop".into())];
-        s.updated_at = Some("2024-06-01T00:00:00Z".into());
-        // A new song in an album the library has never seen.
-        c.songs.push(SongRecord {
-            id: "new-1".into(),
-            library_id: 1,
-            title: "Fresh".into(),
-            album: Some("New Album".into()),
-            album_id: Some("al9".into()),
-            artist: Some("New Artist".into()),
-            artist_id: Some("ar9".into()),
-            duration: Some(100.0),
-            updated_at: Some("2024-06-02T00:00:00Z".into()),
-            created_at: Some("2024-06-02T00:00:00Z".into()),
-            ..SongRecord::default()
-        });
-    }
-    let report = Syncer::new()
-        .run(&lib, &fake, SyncMode::Incremental, &|_| {})
-        .unwrap();
-    assert_eq!(report.mode, SyncMode::Incremental);
-    assert!(!report.fell_back);
-    assert_eq!(report.songs, 2);
-    assert_eq!(
-        lib.song("al2-1").unwrap().unwrap().genre.as_deref(),
-        Some("Pop")
-    );
-    assert_eq!(
-        lib.song_tags("al2-1").unwrap(),
-        [("genre".into(), "Pop".into())]
-    );
-    let (album, songs) = lib.album_with_songs("al9").unwrap().unwrap();
-    assert_eq!(
-        (album.name.as_str(), album.song_count, songs.len()),
-        ("New Album", 1, 1)
-    );
-    assert_eq!(lib.counts(&ALL()).unwrap().songs, 10);
-    // A second incremental run finds nothing new.
-    let again = Syncer::new()
-        .run(&lib, &fake, SyncMode::Incremental, &|_| {})
-        .unwrap();
-    assert_eq!(again.songs, 0);
-}
-
-#[test]
-fn without_song_deltas_the_album_list_is_the_refresh() {
-    let (lib, fake) = synced(false);
-    {
-        let mut c = fake.0.lock().unwrap();
-        c.songs[0].title = "Renamed".into();
-        // `getAlbum` carries no change stamp, so the album entry moving is
-        // what tells a refresh to read the album again.
-        c.albums[0].duration += 600.0;
-    }
-    let report = Syncer::new()
-        .run(&lib, &fake, SyncMode::Incremental, &|_| {})
-        .unwrap();
-    assert!(!report.fell_back);
-    assert_eq!(report.mode, SyncMode::Incremental);
-    assert_eq!(lib.song("al1-1").unwrap().unwrap().title, "Renamed");
-}
-
-#[test]
-fn an_unchanged_scan_marker_skips_the_walk() {
-    let (lib, fake) = synced(true);
-    fake.0.lock().unwrap().marker = Some("2026-01-01T00:00:00Z".into());
-    let first = Syncer::new()
-        .run(&lib, &fake, SyncMode::Incremental, &|_| {})
-        .unwrap();
-    assert!(!first.unchanged);
-    let albums_before = fake.0.lock().unwrap().albums.len();
-    // Nothing on the server moved, but a song changed locally in the fake;
-    // the marker says the walk can be skipped.
-    fake.0.lock().unwrap().songs[0].title = "Should not appear".into();
-    let again = Syncer::new()
-        .run(&lib, &fake, SyncMode::Incremental, &|_| {})
-        .unwrap();
-    assert!(again.unchanged);
-    assert_eq!((again.songs, again.albums), (0, 0));
-    assert_eq!(fake.0.lock().unwrap().albums.len(), albums_before);
-    assert_ne!(
-        lib.song("al1-1").unwrap().unwrap().title,
-        "Should not appear"
-    );
-}
-
-#[test]
-fn a_full_walk_pages_songs_and_never_reads_albums_one_by_one() {
-    let lib = Library::session().unwrap();
-    let fake = Fake::new(true);
-    let mut syncer = Syncer::new();
-    syncer.page_size = 2;
-    let report = syncer.run(&lib, &fake, SyncMode::Full, &|_| {}).unwrap();
-    assert_eq!(report.songs, 9);
-    let c = fake.0.lock().unwrap();
-    assert_eq!(c.album_reads, 0, "bulk listing replaced getAlbum");
-    assert!(
-        c.song_pages >= 5,
-        "nine songs at two a page: {}",
-        c.song_pages
-    );
-}
-
-#[test]
-fn an_interrupted_walk_resumes_at_the_saved_page() {
-    let lib = Library::session().unwrap();
-    let fake = Fake::new(true);
-    let mut syncer = Syncer::new();
-    syncer.page_size = 2;
-    let cancel = syncer.cancel_handle();
-    let r = syncer.run(&lib, &fake, SyncMode::Full, &|p| {
-        if p.phase == SyncPhase::Songs && p.done >= 2 {
-            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-    });
-    assert!(matches!(r, Err(Error::Cancelled)));
-    assert!(lib.state_get(FULL_CURSOR).unwrap().is_some());
-
-    {
-        let mut c = fake.0.lock().unwrap();
-        c.album_pages = 0;
-        c.song_pages = 0;
-        // The resumed walk cannot see songs from before its cursor, so it
-        // must not prune even though this one is gone.
-        c.songs.retain(|s| s.id != "al1-1");
-    }
-    let report = Syncer::new()
-        .run(&lib, &fake, SyncMode::Full, &|_| {})
-        .unwrap();
-    assert_eq!(report.albums, 0, "the album phase was already written");
-    assert_eq!(report.pruned, 0, "a resumed walk does not prune");
-    let c = fake.0.lock().unwrap();
-    assert_eq!(c.album_pages, 0, "resumed in the song phase");
-    assert!(c.song_pages > 0);
-    assert!(lib.state_get(FULL_CURSOR).unwrap().is_none());
-    assert!(
-        lib.song("al1-1").unwrap().is_some(),
-        "the deleted song was not marked missing by a resumed walk"
-    );
-}
-
-#[test]
-fn a_short_listing_is_not_pruned() {
-    struct Short(Fake);
-    impl CatalogSource for Short {
-        fn libraries(&self) -> SourceResult<Vec<LibraryRecord>> {
-            self.0.libraries()
-        }
-        fn albums_page(&self, offset: u32, size: u32) -> SourceResult<Vec<AlbumRecord>> {
-            self.0.albums_page(offset, size)
-        }
-        fn album_songs(&self, album_id: &str) -> SourceResult<Vec<SongRecord>> {
-            self.0.album_songs(album_id)
-        }
-        fn songs_page(&self, offset: u32, size: u32) -> SourceResult<Option<SongPage>> {
-            // The server claims nine rows but only ever serves the first page.
-            let mut page = self.0.songs_page(offset, size).unwrap().unwrap();
-            if offset > 0 {
-                page.songs.clear();
-            }
-            page.total = Some(9);
-            Ok(Some(page))
-        }
-        fn playlists(&self) -> SourceResult<Vec<PlaylistRecord>> {
-            self.0.playlists()
-        }
-    }
-    let lib = Library::session().unwrap();
-    let fake = Fake::new(true);
-    let mut syncer = Syncer::new();
-    syncer.page_size = 2;
-    let report = syncer
-        .run(&lib, &Short(fake), SyncMode::Full, &|_| {})
-        .unwrap();
-    assert_eq!(report.pruned, 0, "a short listing must not delete songs");
-    assert!(lib.state_get(LAST_PRUNE).unwrap().is_none());
-}
-
-#[test]
-fn incremental_on_empty_library_does_a_full_sync() {
-    let lib = Library::session().unwrap();
-    let report = Syncer::new()
-        .run(&lib, &Fake::new(true), SyncMode::Incremental, &|_| {})
-        .unwrap();
-    assert!(report.fell_back);
-    assert_eq!(lib.counts(&ALL()).unwrap().songs, 9);
-}
-
-#[test]
-fn prune_removes_deleted_songs_albums_and_artists() {
-    let (lib, fake) = synced(true);
-    {
-        let mut c = fake.0.lock().unwrap();
-        c.songs.retain(|s| s.album_id.as_deref() != Some("al3"));
-        c.albums.retain(|a| a.id != "al3");
-        c.songs.retain(|s| s.id != "al1-3");
-    }
-    let report = Syncer::new()
-        .run(&lib, &fake, SyncMode::Full, &|_| {})
-        .unwrap();
-    assert_eq!(report.pruned, 4);
-    let c = lib.counts(&ALL()).unwrap();
-    assert_eq!((c.songs, c.albums, c.artists), (5, 2, 2));
-    assert!(lib.song("al1-3").unwrap().is_none());
-    assert!(lib.album_with_songs("al3").unwrap().is_none());
-    // A song that comes back is restored.
-    fake.0.lock().unwrap().songs.push(SongRecord {
-        id: "al1-3".into(),
-        library_id: 1,
-        title: "Back".into(),
-        album_id: Some("al1".into()),
-        ..SongRecord::default()
-    });
-    Syncer::new()
-        .run(&lib, &fake, SyncMode::Full, &|_| {})
-        .unwrap();
-    assert_eq!(lib.song("al1-3").unwrap().unwrap().title, "Back");
-}
-
-#[test]
-fn only_a_complete_walk_prunes() {
-    let (lib, fake) = synced(true);
-    fake.0.lock().unwrap().songs.retain(|s| s.id != "al2-1");
-    let r = Syncer::new()
-        .run(&lib, &fake, SyncMode::Incremental, &|_| {})
-        .unwrap();
-    assert_eq!(r.pruned, 0, "a refresh does not see deletions");
-    // Deletions are only visible in a full listing, which runs daily or when
-    // the caller asks for one.
-    let r = Syncer::new()
-        .run(&lib, &fake, SyncMode::Full, &|_| {})
-        .unwrap();
-    assert_eq!(r.pruned, 1);
-}
-
-#[test]
-fn sync_can_be_cancelled_and_surfaces_source_errors() {
-    let lib = Library::session().unwrap();
-    let syncer = Syncer::new();
-    let cancel = syncer.cancel_handle();
-    let r = syncer.run(&lib, &Fake::new(true), SyncMode::Full, &|p| {
-        if p.phase == SyncPhase::Albums {
-            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-    });
-    assert!(matches!(r, Err(Error::Cancelled)));
-
-    struct Broken;
-    impl CatalogSource for Broken {
-        fn libraries(&self) -> SourceResult<Vec<LibraryRecord>> {
-            Err("offline".into())
-        }
-        fn albums_page(&self, _: u32, _: u32) -> SourceResult<Vec<AlbumRecord>> {
-            Ok(vec![])
-        }
-        fn album_songs(&self, _: &str) -> SourceResult<Vec<SongRecord>> {
-            Ok(vec![])
-        }
-        fn songs_updated_since(
-            &self,
-            _: &str,
-            _: u32,
-            _: u32,
-        ) -> SourceResult<Option<Vec<SongRecord>>> {
-            Ok(None)
-        }
-        fn playlists(&self) -> SourceResult<Vec<PlaylistRecord>> {
-            Ok(vec![])
-        }
-    }
-    let r = Syncer::new().run(&lib, &Broken, SyncMode::Full, &|_| {});
-    assert!(matches!(r, Err(Error::Source(_))));
-}
-
-#[test]
-fn sync_keeps_local_edits_that_wait_in_the_outbox() {
-    let (lib, fake) = synced(true);
-    lib.set_rating("al1-1", 5).unwrap();
-    lib.outbox_enqueue(
-        outbox_kind::RATING,
-        &serde_json::json!({"id": "al1-1", "rating": 5}),
-        Some("al1-1"),
-    )
-    .unwrap();
-    lib.set_loved("al1-2", true).unwrap();
-    {
-        let mut c = fake.0.lock().unwrap();
-        for id in ["al1-1", "al1-2"] {
-            let s = c.songs.iter_mut().find(|s| s.id == id).unwrap();
-            s.updated_at = Some("2024-07-01T00:00:00Z".into());
-            s.rating = 1;
-        }
-    }
-    Syncer::new()
-        .run(&lib, &fake, SyncMode::Incremental, &|_| {})
-        .unwrap();
-    assert_eq!(
-        lib.song("al1-1").unwrap().unwrap().rating,
-        5,
-        "pending rating kept"
-    );
-    assert_eq!(
-        lib.song("al1-2").unwrap().unwrap().rating,
-        1,
-        "no pending write, server wins"
-    );
-    assert!(
-        !lib.song("al1-2").unwrap().unwrap().loved,
-        "server state replaces unqueued star"
-    );
-}
-
 // ---- queries --------------------------------------------------------------
 
 #[test]
 fn album_filters_and_sorts() {
-    let (lib, _) = synced(true);
+    let lib = Library::session().unwrap();
+    seed(&lib);
     let names = |v: Vec<AlbumRow>| v.into_iter().map(|a| a.name).collect::<Vec<_>>();
     let none = ItemFilter::default();
     assert_eq!(
@@ -1031,7 +576,8 @@ fn album_filters_and_sorts() {
 
 #[test]
 fn song_windows_sort_and_filter() {
-    let (lib, _) = synced(true);
+    let lib = Library::session().unwrap();
+    seed(&lib);
     let none = ItemFilter::default();
     let sort = SongSort {
         key: SongSortKey::Title,
@@ -1104,7 +650,8 @@ fn song_windows_sort_and_filter() {
 
 #[test]
 fn album_detail_artists_facets_and_counts() {
-    let (lib, _) = synced(true);
+    let lib = Library::session().unwrap();
+    seed(&lib);
     let (album, songs) = lib.album_with_songs("al1").unwrap().unwrap();
     assert_eq!(album.name, "Kind of Blue");
     assert_eq!(
@@ -1162,7 +709,8 @@ fn album_detail_artists_facets_and_counts() {
 
 #[test]
 fn local_writes_update_rows() {
-    let (lib, _) = synced(true);
+    let lib = Library::session().unwrap();
+    seed(&lib);
     lib.set_rating("al1-1", 4).unwrap();
     lib.set_loved("al1-1", true).unwrap();
     lib.record_play("al1-1").unwrap();
@@ -1185,37 +733,10 @@ fn local_writes_update_rows() {
 }
 
 #[test]
-fn outbox_enqueue_peek_ack_and_attempts() {
-    let lib = Library::session().unwrap();
-    let a = lib
-        .outbox_enqueue(
-            outbox_kind::SCROBBLE,
-            &serde_json::json!({"id": "s1", "time": 5}),
-            Some("s1"),
-        )
-        .unwrap();
-    let b = lib
-        .outbox_enqueue(outbox_kind::STAR, &serde_json::json!({"id": "s2"}), None)
-        .unwrap();
-    let peek = lib.outbox_peek(10).unwrap();
-    assert_eq!(peek.iter().map(|e| e.id).collect::<Vec<_>>(), [a, b]);
-    assert_eq!(peek[0].payload["time"], 5);
-    assert_eq!(peek[0].attempts, 0);
-    assert_eq!(lib.outbox_bump_attempts(a).unwrap(), 1);
-    assert_eq!(lib.outbox_bump_attempts(a).unwrap(), 2);
-    assert_eq!(lib.outbox_peek(1).unwrap()[0].attempts, 2);
-    lib.outbox_ack(a).unwrap();
-    assert_eq!(lib.outbox_len().unwrap(), 1);
-    assert_eq!(lib.outbox_peek(10).unwrap()[0].id, b);
-}
-
-#[test]
 fn session_reads_while_writing_and_creates_no_file() {
     let dir = tempfile::tempdir().unwrap();
     let lib = Arc::new(Library::session().unwrap());
-    Syncer::new()
-        .run(&lib, &Fake::new(true), SyncMode::Full, &|_| {})
-        .unwrap();
+    seed(&lib);
     assert_eq!(lib.count_songs(&ALL(), &ItemFilter::default()).unwrap(), 9);
 
     let readers: Vec<_> = (0..4)
@@ -1264,7 +785,8 @@ fn fts_query_is_safe() {
 
 #[test]
 fn search_groups_prefixes_diacritics_and_filters() {
-    let (lib, _) = synced(true);
+    let lib = Library::session().unwrap();
+    seed(&lib);
     let r = lib.search("blu", &ALL(), SearchKind::All, 10).unwrap();
     assert_eq!(r.songs.len(), 6, "Kind of Blue and Blue Train tracks");
     assert_eq!(r.albums.len(), 2);
@@ -1297,7 +819,8 @@ fn search_groups_prefixes_diacritics_and_filters() {
 
 #[test]
 fn search_follows_updates_and_removals() {
-    let (lib, fake) = synced(true);
+    let lib = Library::session().unwrap();
+    seed(&lib);
     assert_eq!(
         lib.search("abbey", &ALL(), SearchKind::Songs, 10)
             .unwrap()
@@ -1305,15 +828,12 @@ fn search_follows_updates_and_removals() {
             .len(),
         3
     );
-    fake.0
-        .lock()
-        .unwrap()
-        .songs
-        .retain(|s| s.album_id.as_deref() != Some("al2"));
-    fake.0.lock().unwrap().albums.retain(|a| a.id != "al2");
-    Syncer::new()
-        .run(&lib, &fake, SyncMode::Full, &|_| {})
-        .unwrap();
+    lib.transaction(|tx| {
+        tx.execute("DELETE FROM songs WHERE album_id = 'al2'", [])?;
+        tx.execute("DELETE FROM albums WHERE id = 'al2'", [])?;
+        Ok(())
+    })
+    .unwrap();
     let r = lib.search("abbey", &ALL(), SearchKind::All, 10).unwrap();
     assert!(r.songs.is_empty() && r.albums.is_empty());
     lib.transaction(|tx| {

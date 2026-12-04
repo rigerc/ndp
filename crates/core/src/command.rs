@@ -226,13 +226,13 @@ pub enum SongCommand {
     },
 }
 
-/// What kind of sync to run.
+/// What kind of sync to report. The load treats both as a mode label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SyncKind {
-    /// Songs changed since the last sync.
+    /// A reload on top of a loaded library.
     Incremental,
-    /// Everything, then prune deleted songs.
+    /// A first load, or a full reload.
     Full,
 }
 

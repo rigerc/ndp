@@ -137,7 +137,6 @@ impl From<ndp_library::Error> for CoreError {
         match err {
             E::NotFound(m) => Self::NotFound(m),
             E::Invalid(m) => Self::Invalid(m),
-            E::Source(source) => Self::Network(source.to_string()),
             other => Self::Internal(other.to_string()),
         }
     }

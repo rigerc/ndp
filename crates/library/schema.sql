@@ -157,11 +157,6 @@ CREATE TABLE playlist_songs (
 );
 CREATE INDEX idx_playlist_songs_song ON playlist_songs (song_id);
 
-CREATE TABLE sync_state (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-
 CREATE TABLE artwork_cache (
     cover_id  TEXT NOT NULL,
     size      INTEGER NOT NULL,   -- longest edge in pixels; 0 is the original
@@ -171,16 +166,6 @@ CREATE TABLE artwork_cache (
     PRIMARY KEY (cover_id, size)
 );
 CREATE INDEX idx_artwork_lru ON artwork_cache (last_used);
-
-CREATE TABLE outbox (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind       TEXT NOT NULL,
-    payload    TEXT NOT NULL,
-    subject_id TEXT,
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-    attempts   INTEGER NOT NULL DEFAULT 0
-);
-CREATE INDEX idx_outbox_subject ON outbox (subject_id);
 
 -- The contract view for smart playlists. Column names are fixed by SCHEMA.md.
 CREATE VIEW smart_songs AS

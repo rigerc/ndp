@@ -1,8 +1,5 @@
 //! Error type for the library crate.
 
-/// A boxed error returned by a [`CatalogSource`](crate::CatalogSource).
-pub type SourceError = Box<dyn std::error::Error + Send + Sync>;
-
 /// Everything that can go wrong in `ndp-library`.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -18,12 +15,6 @@ pub enum Error {
     /// A JSON payload could not be encoded or decoded.
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
-    /// The catalog source failed.
-    #[error("catalog source error: {0}")]
-    Source(#[source] SourceError),
-    /// The sync was cancelled by the caller.
-    #[error("sync cancelled")]
-    Cancelled,
     /// The requested item does not exist.
     #[error("not found: {0}")]
     NotFound(String),

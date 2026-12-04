@@ -207,7 +207,6 @@ fn finalize(ctx: &Arc<Ctx>, server: Server, url: &str, user: &str, epoch: u64) {
     session::replace(&ctx.session, Some(Arc::new(Session { server })));
     ctx.load_cancel.store(false, Ordering::Release);
     ctx.hub.publish_account(AccountState::Connected(info));
-    ctx.outbox_wake.notify_one();
     let ctx = ctx.clone();
     ctx.rt.clone().spawn(async move {
         post_connect(&ctx, epoch).await;
@@ -358,7 +357,6 @@ async fn reconnect_loop(ctx: &Arc<Ctx>, record: AccountRecord, epoch: u64) {
 pub(crate) async fn sign_out(ctx: &Arc<Ctx>) -> Result<()> {
     ctx.account_epoch.fetch_add(1, Ordering::AcqRel);
     ctx.load_cancel.store(true, Ordering::Release);
-    ctx.syncer.cancel_handle().store(true, Ordering::Relaxed);
     let record = ctx.settings().account;
     if let (Some(session), Some(record)) = (ctx.session(), &record)
         && let Some(grant_id) = &record.grant_id
