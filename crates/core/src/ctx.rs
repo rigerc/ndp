@@ -21,7 +21,7 @@ use crate::state::{
 };
 
 /// Key of the last successful sync in the library's `sync_state` table.
-pub(crate) const LAST_SYNC_KEY: &str = "last_sync_at";
+pub(crate) const LAST_SYNC_KEY: &str = ndp_library::LAST_SYNC;
 
 pub(crate) struct Ctx {
     pub config_dir: PathBuf,

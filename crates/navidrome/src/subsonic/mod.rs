@@ -23,8 +23,8 @@ use crate::util::hex;
 
 pub use stream::StreamReader;
 use types::{
-    Album, Extension, Lyrics, MusicFolder, PingInfo, PlayQueue, Playlist, SearchResult, Song,
-    StructuredLyrics,
+    Album, Extension, Lyrics, MusicFolder, PingInfo, PlayQueue, Playlist, ScanStatus, SearchResult,
+    Song, StructuredLyrics,
 };
 
 /// The Subsonic API version this client speaks.
@@ -430,6 +430,15 @@ impl SubsonicClient {
             params.push(("musicFolderId".into(), id.clone()));
         }
         self.field_or_default("search3", params, "searchResult3")
+            .await
+    }
+
+    /// `getScanStatus`: how the server's last library scan went.
+    ///
+    /// Servers that do not implement it answer [`Error::Unavailable`]; callers
+    /// treat that as "no marker", not as a failure.
+    pub async fn scan_status(&self) -> Result<ScanStatus> {
+        self.field_or_default("getScanStatus", vec![], "scanStatus")
             .await
     }
 

@@ -4,24 +4,25 @@
 //! `Handle::block_on`. The adapter is created inside `spawn_blocking`, which
 //! is a thread where blocking on the runtime is allowed.
 //!
-//! * Full sync pages `getAlbumList2` (per library when there are several) and
-//!   reads each album with `getAlbum`.
-//! * Incremental sync needs the native `/api/song` listing sorted by
-//!   `updatedAt`; without it the source answers `None` and the syncer falls
-//!   back to a full sync.
-//! * Subsonic songs carry no `updatedAt`, so the full sync leaves the
-//!   incremental watermark to [`NavidromeCatalog::watermark_candidate`].
+//! * A full walk pages `getAlbumList2` for albums and one bulk song listing for
+//!   songs. The bulk listing is native `/api/song` when the server has it and
+//!   `search3` with an empty query otherwise; `getAlbum` is never called once
+//!   per album.
+//! * A refresh asks `getScanStatus` for the last scan's time, reads the album
+//!   list, and calls `getAlbum` only for albums whose entry moved.
+//! * Incremental song reads need `/api/song` sorted by `updatedAt`; without it
+//!   the album list alone is the refresh.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ndp_library::{
-    AlbumRecord, CatalogSource, LibraryRecord, PlaylistRecord, SongRecord, SourceError,
+    AlbumRecord, CatalogSource, LibraryRecord, PlaylistRecord, SongPage, SongRecord, SourceError,
     SourceResult,
 };
-use ndp_navidrome::native::{NativeSong, SongQuery, SortOrder};
-use ndp_navidrome::subsonic::types::{Album, Song};
-use ndp_navidrome::subsonic::{AlbumListQuery, AlbumListType};
+use ndp_navidrome::native::{NativeSong, SongQuery, SongSort, SortOrder};
+use ndp_navidrome::subsonic::types::{Album, ScanStatus, Song};
+use ndp_navidrome::subsonic::{AlbumListQuery, AlbumListType, SearchQuery};
 use ndp_navidrome::{NativeApi, NativeError};
 use tokio::runtime::Handle;
 
@@ -35,12 +36,14 @@ struct State {
     libraries: Vec<LibraryRecord>,
     /// Which library the album paging is in, and the offset inside it.
     cursor: (usize, u32),
+    /// The global offset the next album page starts at.
+    next_offset: u32,
     album_library: HashMap<String, i64>,
     updated: Option<(String, Vec<SongRecord>)>,
-    watermark: Option<String>,
-    /// Tags of every song from the native listing, loaded at the start of a
-    /// full sync because `getAlbum` carries only genres.
-    native_tags: Option<HashMap<String, Vec<(String, String)>>>,
+    /// The last `getScanStatus` answer, so one sync asks once. The outer
+    /// option says "asked"; the inner one is `None` when the server has no
+    /// such endpoint.
+    scan: Option<Option<ScanStatus>>,
 }
 
 /// A [`CatalogSource`] over a live [`Session`].
@@ -63,13 +66,13 @@ impl NavidromeCatalog {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The `updatedAt` of the newest song when the full sync started. Set as
-    /// the incremental watermark after a full sync.
-    pub fn watermark_candidate(&self) -> Option<String> {
-        self.state().watermark.clone()
+    fn first_library_id(&self) -> i64 {
+        self.state().libraries.first().map_or(1, |l| l.id)
     }
 
-    fn newest_updated_at(&self) -> Option<String> {
+    /// The newest `updatedAt` on the server, for songs whose listing carries
+    /// no timestamp (the plain Subsonic path).
+    fn newest_change(&self) -> Option<String> {
         let native = self.session.server.native()?;
         let mut query = SongQuery::new(1);
         query.order = SortOrder::Descending;
@@ -77,50 +80,54 @@ impl NavidromeCatalog {
         page.items.into_iter().next().map(|s| s.updated_at)
     }
 
-    /// The tags of every song from the native listing, or `None` without the
-    /// native API. A failure is logged and only costs the non-genre tags.
-    fn load_native_tags(&self) -> Option<HashMap<String, Vec<(String, String)>>> {
+    /// `getScanStatus`, asked once per catalog instance. `None` when the server
+    /// does not implement it.
+    fn scan_status(&self) -> SourceResult<Option<ScanStatus>> {
+        if let Some(status) = self.state().scan.clone() {
+            return Ok(status);
+        }
+        match self
+            .handle
+            .block_on(self.session.server.subsonic().scan_status())
+        {
+            Ok(status) => {
+                self.state().scan = Some(Some(status.clone()));
+                Ok(Some(status))
+            }
+            Err(ndp_navidrome::Error::Unavailable(_)) => {
+                self.state().scan = Some(None);
+                Ok(None)
+            }
+            Err(other) => Err(other.into()),
+        }
+    }
+
+    fn native_songs_page(&self, offset: u32, size: u32) -> Option<SourceResult<SongPage>> {
         let native = self.session.server.native()?;
-        let mut map = HashMap::new();
-        let mut query = SongQuery::new(1000);
-        loop {
-            let page = match self.handle.block_on(native.songs(&query)) {
-                Ok(page) => page,
-                Err(error) => {
-                    tracing::info!(%error, "song tags unavailable");
-                    return (!map.is_empty()).then_some(map);
-                }
-            };
-            let n = page.items.len();
-            for song in page.items {
-                map.insert(song.id.clone(), native_tags(&song.tags));
+        let mut query = SongQuery::new(size.max(1));
+        query.offset = offset;
+        // `title` is the only sort whose column is not joined in twice, so it
+        // is the one that still pages past 50,000 rows on Navidrome 0.64
+        // (issues #6285 and #6289). `updatedAt` and `id` answer 500 there.
+        query.sort = SongSort::Title;
+        query.order = SortOrder::Ascending;
+        let page = match self.handle.block_on(native.songs(&query)) {
+            Ok(page) => page,
+            Err(NativeError::Unavailable(reason)) => {
+                tracing::info!(%reason, "native song listing unavailable; using search3");
+                return None;
             }
-            if n < query.limit as usize {
-                return Some(map);
-            }
-            query.offset += query.limit;
-        }
-    }
-
-    fn first_library_id(&self) -> i64 {
-        self.state().libraries.first().map_or(1, |l| l.id)
-    }
-
-    fn ids_via_albums(&self) -> SourceResult<Vec<String>> {
-        let sub = self.session.server.subsonic();
-        let mut ids = Vec::new();
-        let mut query = AlbumListQuery::new(AlbumListType::AlphabeticalByName, 500);
-        loop {
-            let albums = self.handle.block_on(sub.album_list2(&query))?;
-            if albums.is_empty() {
-                return Ok(ids);
-            }
-            for album in &albums {
-                let full = self.handle.block_on(sub.album(&album.id))?;
-                ids.extend(full.song.into_iter().map(|s| s.id));
-            }
-            query = query.next_page();
-        }
+            Err(other) => return Some(Err(Box::new(other) as SourceError)),
+        };
+        let library = self.first_library_id();
+        Some(Ok(SongPage {
+            songs: page
+                .items
+                .iter()
+                .map(|s| native_song_record(s, library))
+                .collect(),
+            total: page.total,
+        }))
     }
 }
 
@@ -152,14 +159,18 @@ impl CatalogSource for NavidromeCatalog {
     }
 
     fn albums_page(&self, offset: u32, size: u32) -> SourceResult<Vec<AlbumRecord>> {
-        if offset == 0 {
-            let candidate = self.newest_updated_at();
+        {
             let mut st = self.state();
-            st.cursor = (0, 0);
-            st.watermark = candidate;
-            drop(st);
-            let tags = self.load_native_tags();
-            self.state().native_tags = tags;
+            if offset == 0 {
+                st.cursor = (0, 0);
+                st.next_offset = 0;
+            } else if offset != st.next_offset {
+                // The syncer only restarts at zero; anything else means a
+                // caller lost its place, so start the walk over.
+                tracing::warn!(offset, expected = st.next_offset, "album paging restarted");
+                st.cursor = (0, 0);
+                st.next_offset = 0;
+            }
         }
         let sub = self.session.server.subsonic();
         loop {
@@ -182,6 +193,7 @@ impl CatalogSource for NavidromeCatalog {
                 continue;
             }
             st.cursor.1 += albums.len() as u32;
+            st.next_offset = offset + albums.len() as u32;
             for a in &albums {
                 st.album_library.insert(a.id.clone(), lib.id);
             }
@@ -205,19 +217,38 @@ impl CatalogSource for NavidromeCatalog {
             Err(ndp_navidrome::Error::NotFound(_)) => return Ok(Vec::new()),
             Err(other) => return Err(other.into()),
         };
-        let state = self.state();
         Ok(album
             .song
             .iter()
-            .map(|s| {
-                let mut record = song_record(s, library_id);
-                // Native tags include genre, so they replace the genre rows.
-                if let Some(tags) = state.native_tags.as_ref().and_then(|m| m.get(&s.id)) {
-                    record.tags.clone_from(tags);
-                }
-                record
-            })
+            .map(|s| song_record(s, library_id))
             .collect())
+    }
+
+    fn songs_page(&self, offset: u32, size: u32) -> SourceResult<Option<SongPage>> {
+        if let Some(page) = self.native_songs_page(offset, size) {
+            return page.map(Some);
+        }
+        let sub = self.session.server.subsonic();
+        let mut query = SearchQuery::new("");
+        query.artist_count = 0;
+        query.album_count = 0;
+        query.song_count = size.max(1);
+        query.song_offset = offset;
+        let result = match self.handle.block_on(sub.search3(&query)) {
+            Ok(result) => result,
+            Err(ndp_navidrome::Error::Unavailable(_)) => return Ok(None),
+            Err(other) => return Err(other.into()),
+        };
+        let library = self.first_library_id();
+        Ok(Some(SongPage {
+            songs: result
+                .song
+                .iter()
+                .map(|s| song_record(s, library))
+                .collect(),
+            // `search3` reports no total, so the walk trusts its own count.
+            total: None,
+        }))
     }
 
     fn songs_updated_since(
@@ -264,25 +295,19 @@ impl CatalogSource for NavidromeCatalog {
         Ok(Some(all[start..end].to_vec()))
     }
 
-    fn all_song_ids(&self) -> SourceResult<Vec<String>> {
-        let Some(native) = self.session.server.native() else {
-            return self.ids_via_albums();
-        };
-        let mut ids = Vec::new();
-        let mut query = SongQuery::new(1000);
-        loop {
-            let page = match self.handle.block_on(native.songs(&query)) {
-                Ok(p) => p,
-                Err(NativeError::Unavailable(_)) => return self.ids_via_albums(),
-                Err(other) => return Err(Box::new(other)),
-            };
-            let n = page.items.len();
-            ids.extend(page.items.into_iter().map(|s| s.id));
-            if n < query.limit as usize {
-                return Ok(ids);
-            }
-            query.offset += query.limit;
-        }
+    fn scan_marker(&self) -> SourceResult<Option<String>> {
+        Ok(self
+            .scan_status()?
+            .and_then(|status| status.last_scan)
+            .filter(|s| !s.is_empty()))
+    }
+
+    fn scan_busy(&self) -> SourceResult<bool> {
+        Ok(self.scan_status()?.is_some_and(|status| status.scanning))
+    }
+
+    fn newest_change(&self) -> SourceResult<Option<String>> {
+        Ok(self.newest_change())
     }
 
     fn playlists(&self) -> SourceResult<Vec<PlaylistRecord>> {
@@ -290,20 +315,19 @@ impl CatalogSource for NavidromeCatalog {
         let list = self.handle.block_on(sub.playlists())?;
         // The native API says which playlists are smart and what their rules
         // are. Without it every playlist is shown as a regular one.
-        let rules: std::collections::HashMap<String, serde_json::Value> =
-            match self.session.server.native() {
-                Some(native) => match self.handle.block_on(native.playlists()) {
-                    Ok(all) => all
-                        .into_iter()
-                        .filter_map(|p| p.rules.map(|r| (p.id, r)))
-                        .collect(),
-                    Err(error) => {
-                        tracing::info!(%error, "smart playlist rules unavailable");
-                        Default::default()
-                    }
-                },
-                None => Default::default(),
-            };
+        let rules: HashMap<String, serde_json::Value> = match self.session.server.native() {
+            Some(native) => match self.handle.block_on(native.playlists()) {
+                Ok(all) => all
+                    .into_iter()
+                    .filter_map(|p| p.rules.map(|r| (p.id, r)))
+                    .collect(),
+                Err(error) => {
+                    tracing::info!(%error, "smart playlist rules unavailable");
+                    Default::default()
+                }
+            },
+            None => Default::default(),
+        };
         let mut out = Vec::with_capacity(list.len());
         for p in list {
             let smart_rules = rules.get(&p.id).filter(|r| !r.is_null());
@@ -421,7 +445,8 @@ fn genre_tags<'a>(
 
 /// Every native tag as `(lower-case name, value)` rows for `song_tags`.
 fn native_tags(tags: &std::collections::BTreeMap<String, Vec<String>>) -> Vec<(String, String)> {
-    tags.iter()
+    let mut rows: Vec<(String, String)> = tags
+        .iter()
         .flat_map(|(name, values)| {
             let name = name.to_lowercase();
             values
@@ -429,7 +454,10 @@ fn native_tags(tags: &std::collections::BTreeMap<String, Vec<String>>) -> Vec<(S
                 .filter(|v| !v.is_empty())
                 .map(move |v| (name.clone(), v.clone()))
         })
-        .collect()
+        .collect();
+    // Tag names arrive in the server's spelling, so sort after lower-casing.
+    rows.sort();
+    rows
 }
 
 fn native_song_record(s: &NativeSong, default_library: i64) -> SongRecord {
@@ -516,7 +544,10 @@ mod tests {
     #[test]
     fn native_record_writes_every_tag_in_lower_case() {
         let mut tags = std::collections::BTreeMap::new();
-        tags.insert("Mood".to_owned(), vec!["Calm".to_owned(), "Warm".to_owned()]);
+        tags.insert(
+            "Mood".to_owned(),
+            vec!["Calm".to_owned(), "Warm".to_owned()],
+        );
         tags.insert("genre".to_owned(), vec!["Jazz".to_owned()]);
         tags.insert("composer".to_owned(), vec![String::new()]);
         let song = NativeSong {

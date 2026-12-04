@@ -145,7 +145,11 @@ async fn fixture_end_to_end() {
 
     // Tags beyond genre reach `song_tags`, so local rules on them match.
     let calm = ndp_smart::Criteria::from_json(r#"{"all":[{"is":{"mood":"Calm"}}]}"#).unwrap();
-    assert_eq!(core.smart_preview(&calm, 50).unwrap().count, 10, "mood rule");
+    assert_eq!(
+        core.smart_preview(&calm, 50).unwrap().count,
+        10,
+        "mood rule"
+    );
     let upbeat = ndp_smart::Criteria::from_json(r#"{"all":[{"is":{"mood":"Upbeat"}}]}"#).unwrap();
     assert_eq!(core.smart_preview(&upbeat, 50).unwrap().count, 5);
 

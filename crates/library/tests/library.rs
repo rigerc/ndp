@@ -15,6 +15,14 @@ struct Catalog {
     songs: Vec<SongRecord>,
     playlists: Vec<PlaylistRecord>,
     incremental: bool,
+    /// Whether the fake can list every song in one paged listing.
+    bulk: bool,
+    /// What `getScanStatus` reports as the last scan's time.
+    marker: Option<String>,
+    /// Requests served, for the walk-shape tests.
+    album_pages: usize,
+    album_reads: usize,
+    song_pages: usize,
 }
 
 struct Fake(Mutex<Catalog>);
@@ -23,6 +31,7 @@ impl Fake {
     fn new(incremental: bool) -> Self {
         let mut c = Catalog {
             incremental,
+            bulk: true,
             libraries: vec![
                 LibraryRecord {
                     id: 1,
@@ -146,7 +155,8 @@ impl CatalogSource for Fake {
         Ok(self.0.lock().unwrap().libraries.clone())
     }
     fn albums_page(&self, offset: u32, size: u32) -> SourceResult<Vec<AlbumRecord>> {
-        let c = self.0.lock().unwrap();
+        let mut c = self.0.lock().unwrap();
+        c.album_pages += 1;
         Ok(c.albums
             .iter()
             .skip(offset as usize)
@@ -155,12 +165,30 @@ impl CatalogSource for Fake {
             .collect())
     }
     fn album_songs(&self, album_id: &str) -> SourceResult<Vec<SongRecord>> {
-        let c = self.0.lock().unwrap();
+        let mut c = self.0.lock().unwrap();
+        c.album_reads += 1;
         Ok(c.songs
             .iter()
             .filter(|s| s.album_id.as_deref() == Some(album_id))
             .cloned()
             .collect())
+    }
+    fn songs_page(&self, offset: u32, size: u32) -> SourceResult<Option<SongPage>> {
+        let mut c = self.0.lock().unwrap();
+        if !c.bulk {
+            return Ok(None);
+        }
+        c.song_pages += 1;
+        Ok(Some(SongPage {
+            songs: c
+                .songs
+                .iter()
+                .skip(offset as usize)
+                .take(size as usize)
+                .cloned()
+                .collect(),
+            total: Some(c.songs.len() as u64),
+        }))
     }
     fn songs_updated_since(
         &self,
@@ -182,15 +210,8 @@ impl CatalogSource for Fake {
                 .collect(),
         ))
     }
-    fn all_song_ids(&self) -> SourceResult<Vec<String>> {
-        Ok(self
-            .0
-            .lock()
-            .unwrap()
-            .songs
-            .iter()
-            .map(|s| s.id.clone())
-            .collect())
+    fn scan_marker(&self) -> SourceResult<Option<String>> {
+        Ok(self.0.lock().unwrap().marker.clone())
     }
     fn playlists(&self) -> SourceResult<Vec<PlaylistRecord>> {
         Ok(self.0.lock().unwrap().playlists.clone())
@@ -572,15 +593,137 @@ fn incremental_sync_applies_tag_change_and_new_songs() {
 }
 
 #[test]
-fn incremental_unsupported_falls_back_to_full() {
+fn without_song_deltas_the_album_list_is_the_refresh() {
     let (lib, fake) = synced(false);
-    fake.0.lock().unwrap().songs[0].title = "Renamed".into();
+    {
+        let mut c = fake.0.lock().unwrap();
+        c.songs[0].title = "Renamed".into();
+        // `getAlbum` carries no change stamp, so the album entry moving is
+        // what tells a refresh to read the album again.
+        c.albums[0].duration += 600.0;
+    }
     let report = Syncer::new()
         .run(&lib, &fake, SyncMode::Incremental, &|_| {})
         .unwrap();
-    assert!(report.fell_back);
-    assert_eq!(report.mode, SyncMode::Full);
+    assert!(!report.fell_back);
+    assert_eq!(report.mode, SyncMode::Incremental);
     assert_eq!(lib.song("al1-1").unwrap().unwrap().title, "Renamed");
+}
+
+#[test]
+fn an_unchanged_scan_marker_skips_the_walk() {
+    let (lib, fake) = synced(true);
+    fake.0.lock().unwrap().marker = Some("2026-01-01T00:00:00Z".into());
+    let first = Syncer::new()
+        .run(&lib, &fake, SyncMode::Incremental, &|_| {})
+        .unwrap();
+    assert!(!first.unchanged);
+    let albums_before = fake.0.lock().unwrap().albums.len();
+    // Nothing on the server moved, but a song changed locally in the fake;
+    // the marker says the walk can be skipped.
+    fake.0.lock().unwrap().songs[0].title = "Should not appear".into();
+    let again = Syncer::new()
+        .run(&lib, &fake, SyncMode::Incremental, &|_| {})
+        .unwrap();
+    assert!(again.unchanged);
+    assert_eq!((again.songs, again.albums), (0, 0));
+    assert_eq!(fake.0.lock().unwrap().albums.len(), albums_before);
+    assert_ne!(
+        lib.song("al1-1").unwrap().unwrap().title,
+        "Should not appear"
+    );
+}
+
+#[test]
+fn a_full_walk_pages_songs_and_never_reads_albums_one_by_one() {
+    let lib = Library::open_in_memory().unwrap();
+    let fake = Fake::new(true);
+    let mut syncer = Syncer::new();
+    syncer.page_size = 2;
+    let report = syncer.run(&lib, &fake, SyncMode::Full, &|_| {}).unwrap();
+    assert_eq!(report.songs, 9);
+    let c = fake.0.lock().unwrap();
+    assert_eq!(c.album_reads, 0, "bulk listing replaced getAlbum");
+    assert!(
+        c.song_pages >= 5,
+        "nine songs at two a page: {}",
+        c.song_pages
+    );
+}
+
+#[test]
+fn an_interrupted_walk_resumes_at_the_saved_page() {
+    let lib = Library::open_in_memory().unwrap();
+    let fake = Fake::new(true);
+    let mut syncer = Syncer::new();
+    syncer.page_size = 2;
+    let cancel = syncer.cancel_handle();
+    let r = syncer.run(&lib, &fake, SyncMode::Full, &|p| {
+        if p.phase == SyncPhase::Songs && p.done >= 2 {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    assert!(matches!(r, Err(Error::Cancelled)));
+    assert!(lib.state_get(FULL_CURSOR).unwrap().is_some());
+
+    {
+        let mut c = fake.0.lock().unwrap();
+        c.album_pages = 0;
+        c.song_pages = 0;
+        // The resumed walk cannot see songs from before its cursor, so it
+        // must not prune even though this one is gone.
+        c.songs.retain(|s| s.id != "al1-1");
+    }
+    let report = Syncer::new()
+        .run(&lib, &fake, SyncMode::Full, &|_| {})
+        .unwrap();
+    assert_eq!(report.albums, 0, "the album phase was already written");
+    assert_eq!(report.pruned, 0, "a resumed walk does not prune");
+    let c = fake.0.lock().unwrap();
+    assert_eq!(c.album_pages, 0, "resumed in the song phase");
+    assert!(c.song_pages > 0);
+    assert!(lib.state_get(FULL_CURSOR).unwrap().is_none());
+    assert!(
+        lib.song("al1-1").unwrap().is_some(),
+        "the deleted song was not marked missing by a resumed walk"
+    );
+}
+
+#[test]
+fn a_short_listing_is_not_pruned() {
+    struct Short(Fake);
+    impl CatalogSource for Short {
+        fn libraries(&self) -> SourceResult<Vec<LibraryRecord>> {
+            self.0.libraries()
+        }
+        fn albums_page(&self, offset: u32, size: u32) -> SourceResult<Vec<AlbumRecord>> {
+            self.0.albums_page(offset, size)
+        }
+        fn album_songs(&self, album_id: &str) -> SourceResult<Vec<SongRecord>> {
+            self.0.album_songs(album_id)
+        }
+        fn songs_page(&self, offset: u32, size: u32) -> SourceResult<Option<SongPage>> {
+            // The server claims nine rows but only ever serves the first page.
+            let mut page = self.0.songs_page(offset, size).unwrap().unwrap();
+            if offset > 0 {
+                page.songs.clear();
+            }
+            page.total = Some(9);
+            Ok(Some(page))
+        }
+        fn playlists(&self) -> SourceResult<Vec<PlaylistRecord>> {
+            self.0.playlists()
+        }
+    }
+    let lib = Library::open_in_memory().unwrap();
+    let fake = Fake::new(true);
+    let mut syncer = Syncer::new();
+    syncer.page_size = 2;
+    let report = syncer
+        .run(&lib, &Short(fake), SyncMode::Full, &|_| {})
+        .unwrap();
+    assert_eq!(report.pruned, 0, "a short listing must not delete songs");
+    assert!(lib.state_get(LAST_PRUNE).unwrap().is_none());
 }
 
 #[test]
@@ -625,17 +768,17 @@ fn prune_removes_deleted_songs_albums_and_artists() {
 }
 
 #[test]
-fn incremental_prunes_only_when_due() {
+fn only_a_complete_walk_prunes() {
     let (lib, fake) = synced(true);
     fake.0.lock().unwrap().songs.retain(|s| s.id != "al2-1");
     let r = Syncer::new()
         .run(&lib, &fake, SyncMode::Incremental, &|_| {})
         .unwrap();
-    assert_eq!(r.pruned, 0, "last prune was just now");
-    let mut due = Syncer::new();
-    due.prune_interval_hours = 0;
-    let r = due
-        .run(&lib, &fake, SyncMode::Incremental, &|_| {})
+    assert_eq!(r.pruned, 0, "a refresh does not see deletions");
+    // Deletions are only visible in a full listing, which runs daily or when
+    // the caller asks for one.
+    let r = Syncer::new()
+        .run(&lib, &fake, SyncMode::Full, &|_| {})
         .unwrap();
     assert_eq!(r.pruned, 1);
 }
@@ -670,9 +813,6 @@ fn sync_can_be_cancelled_and_surfaces_source_errors() {
             _: u32,
         ) -> SourceResult<Option<Vec<SongRecord>>> {
             Ok(None)
-        }
-        fn all_song_ids(&self) -> SourceResult<Vec<String>> {
-            Ok(vec![])
         }
         fn playlists(&self) -> SourceResult<Vec<PlaylistRecord>> {
             Ok(vec![])

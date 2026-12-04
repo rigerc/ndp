@@ -16,8 +16,6 @@ use crate::state::SyncStatus;
 
 /// How often a connected core syncs incrementally.
 pub(crate) const SYNC_INTERVAL: Duration = Duration::from_secs(15 * 60);
-/// The library crate's key for the incremental watermark.
-const WATERMARK_KEY: &str = "songs_updated_watermark";
 /// Progress events are sent at most this often.
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 
@@ -101,13 +99,6 @@ pub(crate) async fn run(ctx: &Arc<Ctx>, kind: SyncKind) -> Result<()> {
             mode,
             &progress,
         )?;
-        if report.mode == SyncMode::Full
-            && let Some(w) = catalog.watermark_candidate()
-        {
-            // Subsonic songs carry no `updatedAt`; start incremental syncs
-            // from the newest change seen before this full sync began.
-            worker.library.state_set(WATERMARK_KEY, &w)?;
-        }
         Ok::<_, ndp_library::Error>(report)
     })
     .await
@@ -171,6 +162,20 @@ pub(crate) async fn refresh_playlists(ctx: &Arc<Ctx>) -> Result<()> {
     Ok(())
 }
 
+/// True while a failed sync's back-off still holds.
+fn backing_off(ctx: &Ctx) -> bool {
+    let until = ctx
+        .library
+        .state_get(ndp_library::BACKOFF_UNTIL)
+        .ok()
+        .flatten();
+    let now = ctx.library.now().ok();
+    match (until, now) {
+        (Some(until), Some(now)) => !until.is_empty() && until > now,
+        _ => false,
+    }
+}
+
 /// Syncs incrementally every [`SYNC_INTERVAL`] while connected.
 pub(crate) async fn periodic(ctx: Arc<Ctx>) {
     let mut ticker = tokio::time::interval(SYNC_INTERVAL);
@@ -183,6 +188,10 @@ pub(crate) async fn periodic(ctx: Arc<Ctx>) {
         }
         if ctx.shutting_down.load(std::sync::atomic::Ordering::Acquire) {
             return;
+        }
+        if backing_off(&ctx) {
+            tracing::debug!("sync back-off still holds; skipping this tick");
+            continue;
         }
         if ctx.session().is_some()
             && let Err(error) = run(&ctx, SyncKind::Incremental).await

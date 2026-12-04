@@ -232,15 +232,24 @@ systems.
 **2.3 Library schema and sync.** Migrations with `rusqlite_migration`:
 `libraries`, `artists`, `albums`, `songs` (including suffix, bit depth, sample
 rate, bitrate, ReplayGain, play count, rating, starred and `updated_at`),
-`playlists`, `playlist_songs`, `sync_state`, `artwork_cache`. The first sync
-pages `getAlbumList2` and `getAlbum`. Later syncs read songs changed since the
-last `updatedAt` through `/api/song` when it is available, and fall back to a
-full ID scan. A full ID scan also runs once a day to remove deleted songs. Sync
-reports progress to the `Library` slice, which drives the sidebar status.
-Artwork goes to a disk cache keyed by cover ID and size, decoded with `image`.
-*Done when* the fixture syncs in under 5 seconds, a tag change on the server
-appears after an incremental sync, and a removed file disappears after a full
-scan.
+`playlists`, `playlist_songs`, `sync_state`, `artwork_cache`. A full sync reads
+albums with `getAlbumList2` and songs with one bulk listing: `/api/song` pages
+when the native API is available, otherwise `search3` with an empty query. It
+never calls `getAlbum` once per album, which cost 14,635 requests on a
+97,000-song library. Later syncs ask `getScanStatus` first and do nothing when
+`lastScan` is unchanged. When it moved, they read the album list, call
+`getAlbum` only for albums whose `songCount`, `duration` or `coverArt` changed,
+and read retagged songs through `/api/song` from the newest `updatedAt`. Pages
+pause 20 ms and carry a resume cursor in `sync_state`; only a complete pass may
+prune, and a failed walk backs off instead of retrying on the 15-minute tick.
+The measurements and the comparison with six existing players are in
+[the decision record](decisions/library-scan.md). Sync reports progress to the
+`Library` slice, which drives the sidebar status. Artwork goes to a disk cache
+keyed by cover ID and size, decoded with `image`.
+*Done when* the fixture syncs in under 5 seconds, a 100,000-song library syncs
+in under 200 requests, a second sync with an unchanged `lastScan` makes one
+request, a tag change on the server appears after an incremental sync, and a
+removed file disappears after a full scan.
 
 **2.4 Search.** An FTS5 table over title, artist, album and genre, updated by
 triggers. The search palette queries FTS5 for prefix matches, ranks the top
@@ -539,6 +548,7 @@ separate CI job because they need Docker.
 | --- | --- | --- |
 | Rename to Segue in `project.json`, the binary and the Android label? | 1.2 | Yes |
 | Does an API v1 grant authenticate `/rest` and `/api`? | 2.2 | Test it in 2.2; keep separate credentials until it does |
+| Walk albums one by one or read the library in bulk pages? | 2.3 | Decided: bulk pages plus delta refresh ([record](decisions/library-scan.md)) |
 | Linux: support X11 as well as Wayland? | 2.9 | Both, since `gpui-kit` builds X11 by default |
 | `audio_service` or native Kotlin for the media session? | 4.8 | Decided: `audio_service` plus a silent clip ([record](decisions/android-media-session.md)) |
 | `gpui-pre` or `gpui-fast`? | 2.8 | Decided on Linux: `gpui-pre` ([record](decisions/gpui-engine.md)); macOS and Windows still to measure |

@@ -278,6 +278,27 @@ pub struct PingInfo {
     pub open_subsonic: bool,
 }
 
+/// What `getScanStatus` reports.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ScanStatus {
+    /// Whether a scan is running right now.
+    pub scanning: bool,
+    /// Files seen by the last scan.
+    pub count: Option<u64>,
+    /// Folders seen by the last scan.
+    pub folder_count: Option<u64>,
+    /// When the last scan finished, ISO-8601. This is the marker a refresh
+    /// compares: unchanged means the library has not moved.
+    pub last_scan: Option<String>,
+    /// `full` or `incremental`.
+    pub scan_type: Option<String>,
+    /// How long the last scan took, in milliseconds.
+    pub elapsed_time: Option<u64>,
+    /// The error the last scan ended with, if any.
+    pub error: Option<String>,
+}
+
 /// Plain lyrics from `getLyrics`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]

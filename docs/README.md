@@ -4,7 +4,7 @@
 | --- | --- |
 | [Desktop player and Android remote plan](plan-gpui-navidrome-desktop-player-with-android-remote.md) | Architecture, crate boundaries, Navidrome integration, smart playlists, and milestones. |
 | [Implementation plan](implementation-plan.md) | Ordered work packages for each milestone, mapped to the mockup screens, with done criteria and open decisions. |
-| [Decision records](decisions/) | The GPUI engine choice and the Android media session approach, with the measurements behind them. |
+| [Decision records](decisions/) | The GPUI engine choice, the Android media session approach and the library scan strategy, with the measurements behind them. |
 | [GPUI Navidrome player research](gpui-navidrome-players-patterns-and-findings.md) | Six existing players and the trade-offs behind UI, audio, sync, and platform integrations. |
 | [Navidrome API v1 snapshot](api-1.json) | Navidrome’s OpenAPI 3.0.3 spec for `/api/v1`. Its operations cover server information, capabilities, and authentication and are marked alpha. |
 | [Mockups export](navidrome-player-mockups.zip) | Ten artboards and their browser runtime. `canvas.json` indexes each screen and the archive README gives viewing instructions. |

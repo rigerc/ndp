@@ -18,11 +18,13 @@ pub use artwork::{ArtworkCache, DEFAULT_MAX_BYTES};
 pub use db::{Library, OutboxEntry, migrations, outbox_kind};
 pub use error::{Error, Result, SourceError};
 pub use model::{
-    AlbumRecord, AlbumRow, ArtistRecord, ArtistRow, Counts, Facet, LibraryRecord, PlaylistRecord,
-    PlaylistRow, SongRecord, SongRow,
+    AlbumFingerprint, AlbumRecord, AlbumRow, ArtistRecord, ArtistRow, Counts, Facet, LibraryRecord,
+    PlaylistRecord, PlaylistRow, SongRecord, SongRow,
 };
 pub use query::{AlbumSort, AlbumSortKey, ItemFilter, LibraryFilter, SongSort, SongSortKey};
 pub use search::{SearchKind, SearchResults, fts_query};
 pub use sync::{
-    CatalogSource, SourceResult, SyncMode, SyncPhase, SyncProgress, SyncReport, Syncer,
+    BACKOFF_UNTIL, CatalogSource, FAILURES, FULL_CURSOR, LAST_FULL, LAST_PLAYLISTS, LAST_PRUNE,
+    LAST_SYNC, SCAN_MARKER, SongPage, SourceResult, SyncMode, SyncPhase, SyncProgress, SyncReport,
+    Syncer, WATERMARK,
 };

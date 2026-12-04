@@ -467,6 +467,28 @@ pub struct PlaylistRow {
     pub rules: Option<String>,
 }
 
+/// The parts of an album entry that move when its songs change. A refresh
+/// compares these with the server's entry and reads the album again only when
+/// one of them differs.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AlbumFingerprint {
+    /// Number of songs the server reported at the last sync.
+    pub song_count: i64,
+    /// Total duration in seconds.
+    pub duration: f64,
+    /// Cover art id.
+    pub cover_art: Option<String>,
+}
+
+impl AlbumFingerprint {
+    /// True when `album` no longer matches this fingerprint.
+    pub fn differs(&self, album: &AlbumRecord) -> bool {
+        self.song_count != album.song_count
+            || (self.duration - album.duration).abs() > 0.5
+            || self.cover_art != album.cover_art
+    }
+}
+
 /// A facet value with the number of songs that have it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facet {

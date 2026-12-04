@@ -10,7 +10,8 @@ use rusqlite_migration::{M, Migrations};
 
 use crate::error::{Error, Result};
 use crate::model::{
-    AlbumRecord, ArtistRecord, LibraryRecord, PlaylistRecord, SONG_COLUMNS, SongRecord, SongRow,
+    AlbumFingerprint, AlbumRecord, ArtistRecord, LibraryRecord, PlaylistRecord, SONG_COLUMNS,
+    SongRecord, SongRow,
 };
 
 /// All schema migrations, oldest first.
@@ -191,6 +192,27 @@ impl Library {
         })
     }
 
+    /// Writes a `sync_state` timestamp `seconds` from now.
+    pub fn state_set_after(&self, key: &str, seconds: i64) -> Result<()> {
+        self.write(|c| {
+            c.execute(
+                "INSERT INTO sync_state (key, value)
+                 VALUES (?1, strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?2))
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, format!("{seconds:+} seconds")],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Removes a `sync_state` value.
+    pub fn state_delete(&self, key: &str) -> Result<()> {
+        self.write(|c| {
+            c.execute("DELETE FROM sync_state WHERE key = ?1", [key])?;
+            Ok(())
+        })
+    }
+
     // ---- upserts used by sync --------------------------------------------
 
     /// Replaces the set of libraries.
@@ -288,17 +310,34 @@ impl Library {
     /// them yet). Albums and artists that are missing locally are created
     /// from the song fields.
     pub fn upsert_songs(&self, songs: &[SongRecord]) -> Result<()> {
+        self.upsert_songs_inner(songs, false)
+    }
+
+    /// Inserts or updates songs, but leaves the tag rows of songs that already
+    /// exist alone. `getAlbum` carries only genre tags, so the album refresh
+    /// uses this to avoid replacing the richer tags a bulk listing wrote.
+    /// New songs still get the tags this record carries.
+    pub fn upsert_songs_keep_tags(&self, songs: &[SongRecord]) -> Result<()> {
+        self.upsert_songs_inner(songs, true)
+    }
+
+    fn upsert_songs_inner(&self, songs: &[SongRecord], keep_tags: bool) -> Result<()> {
         self.transaction(|tx| {
             let mut st = tx.prepare_cached(song_upsert_sql())?;
+            let mut exists =
+                tx.prepare_cached("SELECT EXISTS (SELECT 1 FROM songs WHERE id = ?1)")?;
             let mut del_tags = tx.prepare_cached("DELETE FROM song_tags WHERE song_id = ?1")?;
             let mut ins_tag = tx.prepare_cached(
                 "INSERT INTO song_tags (song_id, name, value) VALUES (?1, ?2, ?3)",
             )?;
             for s in songs {
+                let fresh = !exists.query_row([&s.id], |r| r.get::<_, bool>(0))?;
                 st.execute(params_from_iter(s.params()))?;
-                del_tags.execute([&s.id])?;
-                for (name, value) in &s.tags {
-                    ins_tag.execute(params![s.id, name.to_lowercase(), value])?;
+                if !keep_tags || fresh {
+                    del_tags.execute([&s.id])?;
+                    for (name, value) in &s.tags {
+                        ins_tag.execute(params![s.id, name.to_lowercase(), value])?;
+                    }
                 }
                 ensure_artist(tx, s.artist_id.as_deref(), s.artist.as_deref())?;
                 if let Some(album_id) = &s.album_id {
@@ -323,6 +362,24 @@ impl Library {
                 }
             }
             Ok(())
+        })
+    }
+
+    /// The album fields a refresh compares with the server's entries.
+    pub fn album_fingerprints(&self) -> Result<HashMap<String, AlbumFingerprint>> {
+        self.read(|c| {
+            let mut st = c.prepare("SELECT id, song_count, duration, cover_art FROM albums")?;
+            let rows = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    AlbumFingerprint {
+                        song_count: r.get(1)?,
+                        duration: r.get(2)?,
+                        cover_art: r.get(3)?,
+                    },
+                ))
+            })?;
+            Ok(rows.collect::<std::result::Result<HashMap<_, _>, _>>()?)
         })
     }
 
