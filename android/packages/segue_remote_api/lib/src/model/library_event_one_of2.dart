@@ -22,11 +22,7 @@ class LibraryEventOneOf2 {
 
     this.error,
 
-    required this.mode,
-
     required this.ok,
-
-    required this.pruned,
 
     required this.songs,
 
@@ -42,18 +38,9 @@ class LibraryEventOneOf2 {
   @JsonKey(name: r'error', required: false, includeIfNull: false)
   final String? error;
 
-  /// The mode that ran.
-  @JsonKey(name: r'mode', required: true, includeIfNull: false)
-  final String mode;
-
   /// Whether it succeeded.
   @JsonKey(name: r'ok', required: true, includeIfNull: false)
   final bool ok;
-
-  /// Songs marked missing.
-  // minimum: 0
-  @JsonKey(name: r'pruned', required: true, includeIfNull: false)
-  final int pruned;
 
   /// Songs written.
   // minimum: 0
@@ -69,9 +56,7 @@ class LibraryEventOneOf2 {
       other is LibraryEventOneOf2 &&
           other.albums == albums &&
           other.error == error &&
-          other.mode == mode &&
           other.ok == ok &&
-          other.pruned == pruned &&
           other.songs == songs &&
           other.type == type;
 
@@ -79,9 +64,7 @@ class LibraryEventOneOf2 {
   int get hashCode =>
       albums.hashCode +
       (error == null ? 0 : error.hashCode) +
-      mode.hashCode +
       ok.hashCode +
-      pruned.hashCode +
       songs.hashCode +
       type.hashCode;
 
@@ -97,8 +80,8 @@ class LibraryEventOneOf2 {
 }
 
 enum LibraryEventOneOf2TypeEnum {
-  @JsonValue(r'syncFinished')
-  syncFinished(r'syncFinished');
+  @JsonValue(r'loadFinished')
+  loadFinished(r'loadFinished');
 
   const LibraryEventOneOf2TypeEnum(this.value);
 

@@ -11,11 +11,7 @@ abstract class _$LibraryEventOneOf2CWProxy {
 
   LibraryEventOneOf2 error(String? error);
 
-  LibraryEventOneOf2 mode(String mode);
-
   LibraryEventOneOf2 ok(bool ok);
-
-  LibraryEventOneOf2 pruned(int pruned);
 
   LibraryEventOneOf2 songs(int songs);
 
@@ -30,9 +26,7 @@ abstract class _$LibraryEventOneOf2CWProxy {
   LibraryEventOneOf2 call({
     int albums,
     String? error,
-    String mode,
     bool ok,
-    int pruned,
     int songs,
     LibraryEventOneOf2TypeEnum type,
   });
@@ -51,13 +45,7 @@ class _$LibraryEventOneOf2CWProxyImpl implements _$LibraryEventOneOf2CWProxy {
   LibraryEventOneOf2 error(String? error) => this(error: error);
 
   @override
-  LibraryEventOneOf2 mode(String mode) => this(mode: mode);
-
-  @override
   LibraryEventOneOf2 ok(bool ok) => this(ok: ok);
-
-  @override
-  LibraryEventOneOf2 pruned(int pruned) => this(pruned: pruned);
 
   @override
   LibraryEventOneOf2 songs(int songs) => this(songs: songs);
@@ -75,9 +63,7 @@ class _$LibraryEventOneOf2CWProxyImpl implements _$LibraryEventOneOf2CWProxy {
   LibraryEventOneOf2 call({
     Object? albums = const $CopyWithPlaceholder(),
     Object? error = const $CopyWithPlaceholder(),
-    Object? mode = const $CopyWithPlaceholder(),
     Object? ok = const $CopyWithPlaceholder(),
-    Object? pruned = const $CopyWithPlaceholder(),
     Object? songs = const $CopyWithPlaceholder(),
     Object? type = const $CopyWithPlaceholder(),
   }) {
@@ -90,18 +76,10 @@ class _$LibraryEventOneOf2CWProxyImpl implements _$LibraryEventOneOf2CWProxy {
           ? _value.error
           // ignore: cast_nullable_to_non_nullable
           : error as String?,
-      mode: mode == const $CopyWithPlaceholder()
-          ? _value.mode
-          // ignore: cast_nullable_to_non_nullable
-          : mode as String,
       ok: ok == const $CopyWithPlaceholder()
           ? _value.ok
           // ignore: cast_nullable_to_non_nullable
           : ok as bool,
-      pruned: pruned == const $CopyWithPlaceholder()
-          ? _value.pruned
-          // ignore: cast_nullable_to_non_nullable
-          : pruned as int,
       songs: songs == const $CopyWithPlaceholder()
           ? _value.songs
           // ignore: cast_nullable_to_non_nullable
@@ -127,16 +105,11 @@ extension $LibraryEventOneOf2CopyWith on LibraryEventOneOf2 {
 
 LibraryEventOneOf2 _$LibraryEventOneOf2FromJson(Map<String, dynamic> json) =>
     $checkedCreate('LibraryEventOneOf2', json, ($checkedConvert) {
-      $checkKeys(
-        json,
-        requiredKeys: const ['albums', 'mode', 'ok', 'pruned', 'songs', 'type'],
-      );
+      $checkKeys(json, requiredKeys: const ['albums', 'ok', 'songs', 'type']);
       final val = LibraryEventOneOf2(
         albums: $checkedConvert('albums', (v) => (v as num).toInt()),
         error: $checkedConvert('error', (v) => v as String?),
-        mode: $checkedConvert('mode', (v) => v as String),
         ok: $checkedConvert('ok', (v) => v as bool),
-        pruned: $checkedConvert('pruned', (v) => (v as num).toInt()),
         songs: $checkedConvert('songs', (v) => (v as num).toInt()),
         type: $checkedConvert(
           'type',
@@ -150,13 +123,11 @@ Map<String, dynamic> _$LibraryEventOneOf2ToJson(LibraryEventOneOf2 instance) =>
     <String, dynamic>{
       'albums': instance.albums,
       'error': ?instance.error,
-      'mode': instance.mode,
       'ok': instance.ok,
-      'pruned': instance.pruned,
       'songs': instance.songs,
       'type': _$LibraryEventOneOf2TypeEnumEnumMap[instance.type]!,
     };
 
 const _$LibraryEventOneOf2TypeEnumEnumMap = {
-  LibraryEventOneOf2TypeEnum.syncFinished: 'syncFinished',
+  LibraryEventOneOf2TypeEnum.loadFinished: 'loadFinished',
 };

@@ -8,6 +8,8 @@ import 'package:segue_remote_api/src/model/artist_page.dart';
 import 'package:segue_remote_api/src/model/audio_format.dart';
 import 'package:segue_remote_api/src/model/capabilities.dart';
 import 'package:segue_remote_api/src/model/counts_info.dart';
+import 'package:segue_remote_api/src/model/create_smart_playlist.dart';
+import 'package:segue_remote_api/src/model/created_playlist.dart';
 import 'package:segue_remote_api/src/model/current_output.dart';
 import 'package:segue_remote_api/src/model/desktop_info.dart';
 import 'package:segue_remote_api/src/model/features.dart';
@@ -22,6 +24,9 @@ import 'package:segue_remote_api/src/model/library_event_one_of5.dart';
 import 'package:segue_remote_api/src/model/library_info.dart';
 import 'package:segue_remote_api/src/model/library_message.dart';
 import 'package:segue_remote_api/src/model/library_state.dart';
+import 'package:segue_remote_api/src/model/load_status.dart';
+import 'package:segue_remote_api/src/model/load_status_one_of.dart';
+import 'package:segue_remote_api/src/model/load_status_one_of1.dart';
 import 'package:segue_remote_api/src/model/love_request.dart';
 import 'package:segue_remote_api/src/model/lyric_line.dart';
 import 'package:segue_remote_api/src/model/lyrics.dart';
@@ -40,6 +45,7 @@ import 'package:segue_remote_api/src/model/playlist_info.dart';
 import 'package:segue_remote_api/src/model/playlist_list.dart';
 import 'package:segue_remote_api/src/model/position_anchor.dart';
 import 'package:segue_remote_api/src/model/problem.dart';
+import 'package:segue_remote_api/src/model/problem_issue.dart';
 import 'package:segue_remote_api/src/model/queue_change.dart';
 import 'package:segue_remote_api/src/model/queue_event.dart';
 import 'package:segue_remote_api/src/model/queue_item.dart';
@@ -64,12 +70,15 @@ import 'package:segue_remote_api/src/model/restorable_queue.dart';
 import 'package:segue_remote_api/src/model/search_response.dart';
 import 'package:segue_remote_api/src/model/seek_request.dart';
 import 'package:segue_remote_api/src/model/select_output_request.dart';
+import 'package:segue_remote_api/src/model/smart_catalog.dart';
+import 'package:segue_remote_api/src/model/smart_field.dart';
+import 'package:segue_remote_api/src/model/smart_preview.dart';
+import 'package:segue_remote_api/src/model/smart_preview_request.dart';
+import 'package:segue_remote_api/src/model/smart_template.dart';
 import 'package:segue_remote_api/src/model/snapshot.dart';
 import 'package:segue_remote_api/src/model/snapshot_message.dart';
 import 'package:segue_remote_api/src/model/song_info.dart';
-import 'package:segue_remote_api/src/model/sync_status.dart';
-import 'package:segue_remote_api/src/model/sync_status_one_of.dart';
-import 'package:segue_remote_api/src/model/sync_status_one_of1.dart';
+import 'package:segue_remote_api/src/model/update_smart_playlist.dart';
 import 'package:segue_remote_api/src/model/volume_request.dart';
 import 'package:segue_remote_api/src/model/ws_message.dart';
 
@@ -117,6 +126,12 @@ ReturnType deserialize<ReturnType, BaseType>(
       return Capabilities.fromJson(value as Map<String, dynamic>) as ReturnType;
     case 'CountsInfo':
       return CountsInfo.fromJson(value as Map<String, dynamic>) as ReturnType;
+    case 'CreateSmartPlaylist':
+      return CreateSmartPlaylist.fromJson(value as Map<String, dynamic>)
+          as ReturnType;
+    case 'CreatedPlaylist':
+      return CreatedPlaylist.fromJson(value as Map<String, dynamic>)
+          as ReturnType;
     case 'CurrentOutput':
       return CurrentOutput.fromJson(value as Map<String, dynamic>)
           as ReturnType;
@@ -153,6 +168,14 @@ ReturnType deserialize<ReturnType, BaseType>(
           as ReturnType;
     case 'LibraryState':
       return LibraryState.fromJson(value as Map<String, dynamic>) as ReturnType;
+    case 'LoadStatus':
+      return LoadStatus.fromJson(value as Map<String, dynamic>) as ReturnType;
+    case 'LoadStatusOneOf':
+      return LoadStatusOneOf.fromJson(value as Map<String, dynamic>)
+          as ReturnType;
+    case 'LoadStatusOneOf1':
+      return LoadStatusOneOf1.fromJson(value as Map<String, dynamic>)
+          as ReturnType;
     case 'LoveRequest':
       return LoveRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
     case 'LyricLine':
@@ -197,6 +220,8 @@ ReturnType deserialize<ReturnType, BaseType>(
           as ReturnType;
     case 'Problem':
       return Problem.fromJson(value as Map<String, dynamic>) as ReturnType;
+    case 'ProblemIssue':
+      return ProblemIssue.fromJson(value as Map<String, dynamic>) as ReturnType;
     case 'QueueChange':
       return QueueChange.fromJson(value as Map<String, dynamic>) as ReturnType;
     case 'QueueEvent':
@@ -265,6 +290,18 @@ ReturnType deserialize<ReturnType, BaseType>(
     case 'SelectOutputRequest':
       return SelectOutputRequest.fromJson(value as Map<String, dynamic>)
           as ReturnType;
+    case 'SmartCatalog':
+      return SmartCatalog.fromJson(value as Map<String, dynamic>) as ReturnType;
+    case 'SmartField':
+      return SmartField.fromJson(value as Map<String, dynamic>) as ReturnType;
+    case 'SmartPreview':
+      return SmartPreview.fromJson(value as Map<String, dynamic>) as ReturnType;
+    case 'SmartPreviewRequest':
+      return SmartPreviewRequest.fromJson(value as Map<String, dynamic>)
+          as ReturnType;
+    case 'SmartTemplate':
+      return SmartTemplate.fromJson(value as Map<String, dynamic>)
+          as ReturnType;
     case 'Snapshot':
       return Snapshot.fromJson(value as Map<String, dynamic>) as ReturnType;
     case 'SnapshotMessage':
@@ -273,13 +310,8 @@ ReturnType deserialize<ReturnType, BaseType>(
     case 'SongInfo':
       return SongInfo.fromJson(value as Map<String, dynamic>) as ReturnType;
     case 'SourceKind':
-    case 'SyncStatus':
-      return SyncStatus.fromJson(value as Map<String, dynamic>) as ReturnType;
-    case 'SyncStatusOneOf':
-      return SyncStatusOneOf.fromJson(value as Map<String, dynamic>)
-          as ReturnType;
-    case 'SyncStatusOneOf1':
-      return SyncStatusOneOf1.fromJson(value as Map<String, dynamic>)
+    case 'UpdateSmartPlaylist':
+      return UpdateSmartPlaylist.fromJson(value as Map<String, dynamic>)
           as ReturnType;
     case 'VolumeRequest':
       return VolumeRequest.fromJson(value as Map<String, dynamic>)

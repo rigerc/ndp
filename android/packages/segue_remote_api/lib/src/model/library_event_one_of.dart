@@ -17,11 +17,7 @@ part 'library_event_one_of.g.dart';
 )
 class LibraryEventOneOf {
   /// Returns a new [LibraryEventOneOf] instance.
-  LibraryEventOneOf({required this.mode, required this.type});
-
-  /// `full` or `incremental`.
-  @JsonKey(name: r'mode', required: true, includeIfNull: false)
-  final String mode;
+  LibraryEventOneOf({required this.type});
 
   @JsonKey(name: r'type', required: true, includeIfNull: false)
   final LibraryEventOneOfTypeEnum type;
@@ -29,10 +25,10 @@ class LibraryEventOneOf {
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is LibraryEventOneOf && other.mode == mode && other.type == type;
+      other is LibraryEventOneOf && other.type == type;
 
   @override
-  int get hashCode => mode.hashCode + type.hashCode;
+  int get hashCode => type.hashCode;
 
   factory LibraryEventOneOf.fromJson(Map<String, dynamic> json) =>
       _$LibraryEventOneOfFromJson(json);
@@ -46,8 +42,8 @@ class LibraryEventOneOf {
 }
 
 enum LibraryEventOneOfTypeEnum {
-  @JsonValue(r'syncStarted')
-  syncStarted(r'syncStarted');
+  @JsonValue(r'loadStarted')
+  loadStarted(r'loadStarted');
 
   const LibraryEventOneOfTypeEnum(this.value);
 

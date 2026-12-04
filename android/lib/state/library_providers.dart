@@ -4,7 +4,7 @@ import '../data/remote/remote_api.dart';
 import 'session.dart';
 
 /// Watches the API and the library revision, so every list below reloads
-/// when the desktop connects, reconnects or finishes a sync.
+/// when the desktop connects, reconnects or finishes a load.
 ({RemoteApi? api, int revision}) _source(Ref ref) {
   final api = ref.watch(apiProvider);
   final revision = ref.watch(

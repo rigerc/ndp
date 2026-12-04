@@ -24,8 +24,6 @@ part 'library_event.g.dart';
 class LibraryEvent {
   /// Returns a new [LibraryEvent] instance.
   LibraryEvent({
-    required this.mode,
-
     required this.type,
 
     required this.done,
@@ -40,16 +38,10 @@ class LibraryEvent {
 
     required this.ok,
 
-    required this.pruned,
-
     required this.songs,
 
     required this.id,
   });
-
-  /// The mode that ran.
-  @JsonKey(name: r'mode', required: true, includeIfNull: false)
-  final String mode;
 
   @JsonKey(name: r'type', required: true, includeIfNull: false)
   final LibraryEventTypeEnum type;
@@ -81,11 +73,6 @@ class LibraryEvent {
   @JsonKey(name: r'ok', required: true, includeIfNull: false)
   final bool ok;
 
-  /// Songs marked missing.
-  // minimum: 0
-  @JsonKey(name: r'pruned', required: true, includeIfNull: false)
-  final int pruned;
-
   /// Songs written.
   // minimum: 0
   @JsonKey(name: r'songs', required: true, includeIfNull: false)
@@ -99,7 +86,6 @@ class LibraryEvent {
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is LibraryEvent &&
-          other.mode == mode &&
           other.type == type &&
           other.done == done &&
           other.phase == phase &&
@@ -107,13 +93,11 @@ class LibraryEvent {
           other.albums == albums &&
           other.error == error &&
           other.ok == ok &&
-          other.pruned == pruned &&
           other.songs == songs &&
           other.id == id;
 
   @override
   int get hashCode =>
-      mode.hashCode +
       type.hashCode +
       done.hashCode +
       phase.hashCode +
@@ -121,7 +105,6 @@ class LibraryEvent {
       albums.hashCode +
       error.hashCode +
       ok.hashCode +
-      pruned.hashCode +
       songs.hashCode +
       id.hashCode;
 
@@ -137,12 +120,12 @@ class LibraryEvent {
 }
 
 enum LibraryEventTypeEnum {
-  @JsonValue(r'syncStarted')
-  syncStarted(r'syncStarted'),
-  @JsonValue(r'syncProgress')
-  syncProgress(r'syncProgress'),
-  @JsonValue(r'syncFinished')
-  syncFinished(r'syncFinished'),
+  @JsonValue(r'loadStarted')
+  loadStarted(r'loadStarted'),
+  @JsonValue(r'loadProgress')
+  loadProgress(r'loadProgress'),
+  @JsonValue(r'loadFinished')
+  loadFinished(r'loadFinished'),
   @JsonValue(r'playlistsChanged')
   playlistsChanged(r'playlistsChanged'),
   @JsonValue(r'songChanged')

@@ -9,6 +9,8 @@ part of 'problem.dart';
 abstract class _$ProblemCWProxy {
   Problem detail(String? detail);
 
+  Problem issues(List<ProblemIssue>? issues);
+
   Problem retryAfterSeconds(int? retryAfterSeconds);
 
   Problem status(int status);
@@ -25,6 +27,7 @@ abstract class _$ProblemCWProxy {
   /// ````
   Problem call({
     String? detail,
+    List<ProblemIssue>? issues,
     int? retryAfterSeconds,
     int status,
     String title,
@@ -40,6 +43,9 @@ class _$ProblemCWProxyImpl implements _$ProblemCWProxy {
 
   @override
   Problem detail(String? detail) => this(detail: detail);
+
+  @override
+  Problem issues(List<ProblemIssue>? issues) => this(issues: issues);
 
   @override
   Problem retryAfterSeconds(int? retryAfterSeconds) =>
@@ -63,6 +69,7 @@ class _$ProblemCWProxyImpl implements _$ProblemCWProxy {
   /// ````
   Problem call({
     Object? detail = const $CopyWithPlaceholder(),
+    Object? issues = const $CopyWithPlaceholder(),
     Object? retryAfterSeconds = const $CopyWithPlaceholder(),
     Object? status = const $CopyWithPlaceholder(),
     Object? title = const $CopyWithPlaceholder(),
@@ -73,6 +80,10 @@ class _$ProblemCWProxyImpl implements _$ProblemCWProxy {
           ? _value.detail
           // ignore: cast_nullable_to_non_nullable
           : detail as String?,
+      issues: issues == const $CopyWithPlaceholder()
+          ? _value.issues
+          // ignore: cast_nullable_to_non_nullable
+          : issues as List<ProblemIssue>?,
       retryAfterSeconds: retryAfterSeconds == const $CopyWithPlaceholder()
           ? _value.retryAfterSeconds
           // ignore: cast_nullable_to_non_nullable
@@ -108,6 +119,12 @@ Problem _$ProblemFromJson(Map<String, dynamic> json) =>
       $checkKeys(json, requiredKeys: const ['status', 'title', 'type']);
       final val = Problem(
         detail: $checkedConvert('detail', (v) => v as String?),
+        issues: $checkedConvert(
+          'issues',
+          (v) => (v as List<dynamic>?)
+              ?.map((e) => ProblemIssue.fromJson(e as Map<String, dynamic>))
+              .toList(),
+        ),
         retryAfterSeconds: $checkedConvert(
           'retryAfterSeconds',
           (v) => (v as num?)?.toInt(),
@@ -121,6 +138,7 @@ Problem _$ProblemFromJson(Map<String, dynamic> json) =>
 
 Map<String, dynamic> _$ProblemToJson(Problem instance) => <String, dynamic>{
   'detail': ?instance.detail,
+  'issues': ?instance.issues?.map((e) => e.toJson()).toList(),
   'retryAfterSeconds': ?instance.retryAfterSeconds,
   'status': instance.status,
   'title': instance.title,

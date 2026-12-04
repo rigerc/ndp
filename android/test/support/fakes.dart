@@ -115,6 +115,8 @@ Map<String, Object?> snapshotFrame(
   int volume = 40,
   bool shuffle = false,
   String repeat = 'off',
+  bool libraryLoaded = true,
+  bool libraryLoading = false,
 }) => {
   'seq': seq,
   'type': 'snapshot',
@@ -144,8 +146,10 @@ Map<String, Object?> snapshotFrame(
     'library': {
       'counts': {'albums': 2, 'artists': 1, 'playlists': 1, 'songs': 3},
       'libraries': <Object?>[],
-      'outboxPending': 0,
-      'sync': {'status': 'idle'},
+      'load': libraryLoading
+          ? {'status': 'loading', 'phase': 'songs', 'done': 5, 'total': 50}
+          : {'status': 'idle'},
+      'loadedAt': libraryLoaded ? '2026-12-05T13:32:00Z' : null,
     },
   },
 };
@@ -154,7 +158,14 @@ Map<String, Object?> snapshotFrame(
 class FakeRemoteApi implements RemoteApi {
   final calls = <String>[];
 
+  /// Answer library routes like a desktop that has not loaded its catalog.
+  bool libraryNotLoaded = false;
+
   void _log(String call) => calls.add(call);
+
+  void _checkLibrary() {
+    if (libraryNotLoaded) throw const LibraryNotLoadedException();
+  }
 
   @override
   Future<void> play() async => _log('play');
@@ -252,64 +263,89 @@ class FakeRemoteApi implements RemoteApi {
     int offset = 0,
     int limit = 60,
     String? sort,
-  }) async => AlbumPage(
-    items: [album2, album1],
-    limit: limit,
-    offset: offset,
-    total: 2,
-  );
+  }) async {
+    _checkLibrary();
+    return AlbumPage(
+      items: [album2, album1],
+      limit: limit,
+      offset: offset,
+      total: 2,
+    );
+  }
+
   @override
-  Future<AlbumDetail> album(String id) async => AlbumDetail(
-    album: id == 'al1' ? album1 : album2,
-    songs: [song('s1', 'Dawn Chorus', 1), song('s2', 'Morning Static', 2)],
-  );
+  Future<AlbumDetail> album(String id) async {
+    _checkLibrary();
+    return AlbumDetail(
+      album: id == 'al1' ? album1 : album2,
+      songs: [song('s1', 'Dawn Chorus', 1), song('s2', 'Morning Static', 2)],
+    );
+  }
+
   @override
-  Future<ArtistPage> artists({int offset = 0, int limit = 100}) async =>
-      ArtistPage(items: [artist1], limit: limit, offset: offset, total: 1);
+  Future<ArtistPage> artists({int offset = 0, int limit = 100}) async {
+    _checkLibrary();
+    return ArtistPage(items: [artist1], limit: limit, offset: offset, total: 1);
+  }
+
   @override
-  Future<ArtistDetail> artist(String id) async =>
-      ArtistDetail(artist: artist1, albums: [album1, album2]);
+  Future<ArtistDetail> artist(String id) async {
+    _checkLibrary();
+    return ArtistDetail(artist: artist1, albums: [album1, album2]);
+  }
+
   @override
-  Future<SearchResponse> search(String query, {int limit = 20}) async =>
-      SearchResponse(
-        albums: [album1],
-        artists: [artist1],
-        playlists: [playlist1],
-        songs: [song('s1', 'Dawn Chorus', 1)],
-      );
+  Future<SearchResponse> search(String query, {int limit = 20}) async {
+    _checkLibrary();
+    return SearchResponse(
+      albums: [album1],
+      artists: [artist1],
+      playlists: [playlist1],
+      songs: [song('s1', 'Dawn Chorus', 1)],
+    );
+  }
+
   @override
-  Future<List<PlaylistInfo>> playlists() async => [playlist1, smart1];
+  Future<List<PlaylistInfo>> playlists() async {
+    _checkLibrary();
+    return [playlist1, smart1];
+  }
+
   @override
-  Future<PlaylistDetail> playlist(String id) async => id == 'p2'
-      ? PlaylistDetail(
-          playlist: smart1,
-          smart: true,
-          songs: const [],
-          rules: {
-            'all': [
-              {
-                'contains': {'title': 'love'},
-              },
-              {
-                'any': [
-                  {
-                    'gt': {'rating': 3},
-                  },
-                  {
-                    'inTheLast': {'dateadded': 30},
-                  },
-                ],
-              },
-            ],
-            'sort': 'title',
-            'limit': 100,
-          },
-        )
-      : PlaylistDetail(
-          playlist: playlist1,
-          smart: false,
-          songs: [song('s1', 'Dawn Chorus', 1)],
-        );
+  Future<PlaylistDetail> playlist(String id) async {
+    _checkLibrary();
+    return id == 'p2'
+        ? PlaylistDetail(
+            playlist: smart1,
+            smart: true,
+            songs: const [],
+            rules: {
+              'all': [
+                {
+                  'contains': {'title': 'love'},
+                },
+                {
+                  'any': [
+                    {
+                      'gt': {'rating': 3},
+                    },
+                    {
+                      'inTheLast': {'dateadded': 30},
+                    },
+                  ],
+                },
+              ],
+              'sort': 'title',
+              'limit': 100,
+            },
+          )
+        : PlaylistDetail(
+            playlist: playlist1,
+            smart: false,
+            songs: [song('s1', 'Dawn Chorus', 1)],
+          );
+  }
+
   @override
   Future<Lyrics> lyrics(String songId) async => Lyrics(
     synced: true,

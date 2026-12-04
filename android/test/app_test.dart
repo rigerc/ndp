@@ -210,6 +210,7 @@ void main() {
       await h.settle(tester);
 
       expect(find.text('Search desktop library'), findsOneWidget);
+      expect(find.byKey(const ValueKey('library-loaded')), findsOneWidget);
       expect(find.text('Playlists'), findsWidgets);
       expect(find.text('Road Trip'), findsOneWidget);
       expect(find.text('Recently added'), findsOneWidget);
@@ -223,6 +224,35 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('mini-player-open')));
       await tester.pump(const Duration(milliseconds: 500));
       expect(find.text('Desktop volume'), findsOneWidget);
+    });
+
+    testWidgets('a library still loading shows progress and fills in later', (
+      tester,
+    ) async {
+      final h = Harness(stored: [record()]);
+      h.api.libraryNotLoaded = true;
+      await h.pump(tester);
+      await h.connect(
+        tester,
+        snapshot: snapshotFrame(10, libraryLoaded: false, libraryLoading: true),
+      );
+      await tapTab(tester, 'Library');
+      await h.settle(tester);
+
+      expect(find.text('Loading… 5 of 50'), findsOneWidget);
+      expect(find.text('Library not loaded'), findsWidgets);
+      expect(find.text('Road Trip'), findsNothing);
+
+      h.api.libraryNotLoaded = false;
+      h.sockets.sockets.last.send({
+        'seq': 11,
+        'type': 'library',
+        'data': {'type': 'loadFinished', 'ok': true, 'songs': 3, 'albums': 2},
+      });
+      await h.settle(tester);
+
+      expect(find.byKey(const ValueKey('library-loaded')), findsOneWidget);
+      expect(find.text('Road Trip'), findsOneWidget);
     });
 
     testWidgets('Albums and Artists tabs', (tester) async {

@@ -53,7 +53,9 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
             l.navLibrary,
             style: const TextStyle(fontSize: 34, fontWeight: FontWeight.w600),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 4),
+          LibraryStatusLine(onRetry: () => _refreshLibrary(ref)),
+          const SizedBox(height: 10),
           TextField(
             key: const ValueKey('library-search'),
             controller: _controller,
@@ -130,6 +132,16 @@ class _Tabs extends StatelessWidget {
       ],
     );
   }
+}
+
+/// Re-asks every library list after a "not loaded" answer. When the desktop
+/// finishes loading it also bumps the revision, so lists reload on their own.
+void _refreshLibrary(WidgetRef ref) {
+  ref.invalidate(recentAlbumsProvider);
+  ref.invalidate(allAlbumsProvider);
+  ref.invalidate(allArtistsProvider);
+  ref.invalidate(playlistsProvider);
+  ref.invalidate(searchProvider);
 }
 
 void _openAlbum(BuildContext context, String id) =>

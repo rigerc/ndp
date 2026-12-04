@@ -3,8 +3,8 @@
 //
 
 // ignore_for_file: unused_element
+import 'package:segue_remote_api/src/model/load_status.dart';
 import 'package:segue_remote_api/src/model/library_info.dart';
-import 'package:segue_remote_api/src/model/sync_status.dart';
 import 'package:segue_remote_api/src/model/counts_info.dart';
 import 'package:copy_with_extension/copy_with_extension.dart';
 import 'package:json_annotation/json_annotation.dart';
@@ -27,20 +27,18 @@ class LibraryState {
 
     this.filter,
 
-    this.lastSynced,
-
     required this.libraries,
 
-    required this.outboxPending,
+    required this.load,
 
-    required this.sync_,
+    this.loadedAt,
   });
 
   /// Row counts.
   @JsonKey(name: r'counts', required: true, includeIfNull: false)
   final CountsInfo counts;
 
-  /// The last sync error, when it failed.
+  /// The last load error, when it failed.
   @JsonKey(name: r'error', required: false, includeIfNull: false)
   final String? error;
 
@@ -48,22 +46,17 @@ class LibraryState {
   @JsonKey(name: r'filter', required: false, includeIfNull: false)
   final List<int>? filter;
 
-  /// When the last sync finished (ISO-8601).
-  @JsonKey(name: r'lastSynced', required: false, includeIfNull: false)
-  final String? lastSynced;
-
   /// Libraries on the server.
   @JsonKey(name: r'libraries', required: true, includeIfNull: false)
   final List<LibraryInfo> libraries;
 
-  /// Loves, ratings and scrobbles waiting to reach the server.
-  // minimum: 0
-  @JsonKey(name: r'outboxPending', required: true, includeIfNull: false)
-  final int outboxPending;
+  /// Load progress.
+  @JsonKey(name: r'load', required: true, includeIfNull: false)
+  final LoadStatus load;
 
-  /// Sync progress.
-  @JsonKey(name: r'sync', required: true, includeIfNull: false)
-  final SyncStatus sync_;
+  /// When the last load finished (ISO-8601); `null` until the catalog is loaded. Library routes answer `libraryNotLoaded` while it is `null`.
+  @JsonKey(name: r'loadedAt', required: false, includeIfNull: false)
+  final String? loadedAt;
 
   @override
   bool operator ==(Object other) =>
@@ -72,20 +65,18 @@ class LibraryState {
           other.counts == counts &&
           other.error == error &&
           other.filter == filter &&
-          other.lastSynced == lastSynced &&
           other.libraries == libraries &&
-          other.outboxPending == outboxPending &&
-          other.sync_ == sync_;
+          other.load == load &&
+          other.loadedAt == loadedAt;
 
   @override
   int get hashCode =>
       counts.hashCode +
       (error == null ? 0 : error.hashCode) +
       (filter == null ? 0 : filter.hashCode) +
-      (lastSynced == null ? 0 : lastSynced.hashCode) +
       libraries.hashCode +
-      outboxPending.hashCode +
-      sync_.hashCode;
+      load.hashCode +
+      (loadedAt == null ? 0 : loadedAt.hashCode);
 
   factory LibraryState.fromJson(Map<String, dynamic> json) =>
       _$LibraryStateFromJson(json);

@@ -13,13 +13,11 @@ abstract class _$LibraryStateCWProxy {
 
   LibraryState filter(List<int>? filter);
 
-  LibraryState lastSynced(String? lastSynced);
-
   LibraryState libraries(List<LibraryInfo> libraries);
 
-  LibraryState outboxPending(int outboxPending);
+  LibraryState load(LoadStatus load);
 
-  LibraryState sync_(SyncStatus sync_);
+  LibraryState loadedAt(String? loadedAt);
 
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `LibraryState(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
@@ -31,10 +29,9 @@ abstract class _$LibraryStateCWProxy {
     CountsInfo counts,
     String? error,
     List<int>? filter,
-    String? lastSynced,
     List<LibraryInfo> libraries,
-    int outboxPending,
-    SyncStatus sync_,
+    LoadStatus load,
+    String? loadedAt,
   });
 }
 
@@ -54,18 +51,14 @@ class _$LibraryStateCWProxyImpl implements _$LibraryStateCWProxy {
   LibraryState filter(List<int>? filter) => this(filter: filter);
 
   @override
-  LibraryState lastSynced(String? lastSynced) => this(lastSynced: lastSynced);
-
-  @override
   LibraryState libraries(List<LibraryInfo> libraries) =>
       this(libraries: libraries);
 
   @override
-  LibraryState outboxPending(int outboxPending) =>
-      this(outboxPending: outboxPending);
+  LibraryState load(LoadStatus load) => this(load: load);
 
   @override
-  LibraryState sync_(SyncStatus sync_) => this(sync_: sync_);
+  LibraryState loadedAt(String? loadedAt) => this(loadedAt: loadedAt);
 
   @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `LibraryState(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
@@ -78,10 +71,9 @@ class _$LibraryStateCWProxyImpl implements _$LibraryStateCWProxy {
     Object? counts = const $CopyWithPlaceholder(),
     Object? error = const $CopyWithPlaceholder(),
     Object? filter = const $CopyWithPlaceholder(),
-    Object? lastSynced = const $CopyWithPlaceholder(),
     Object? libraries = const $CopyWithPlaceholder(),
-    Object? outboxPending = const $CopyWithPlaceholder(),
-    Object? sync_ = const $CopyWithPlaceholder(),
+    Object? load = const $CopyWithPlaceholder(),
+    Object? loadedAt = const $CopyWithPlaceholder(),
   }) {
     return LibraryState(
       counts: counts == const $CopyWithPlaceholder()
@@ -96,22 +88,18 @@ class _$LibraryStateCWProxyImpl implements _$LibraryStateCWProxy {
           ? _value.filter
           // ignore: cast_nullable_to_non_nullable
           : filter as List<int>?,
-      lastSynced: lastSynced == const $CopyWithPlaceholder()
-          ? _value.lastSynced
-          // ignore: cast_nullable_to_non_nullable
-          : lastSynced as String?,
       libraries: libraries == const $CopyWithPlaceholder()
           ? _value.libraries
           // ignore: cast_nullable_to_non_nullable
           : libraries as List<LibraryInfo>,
-      outboxPending: outboxPending == const $CopyWithPlaceholder()
-          ? _value.outboxPending
+      load: load == const $CopyWithPlaceholder()
+          ? _value.load
           // ignore: cast_nullable_to_non_nullable
-          : outboxPending as int,
-      sync_: sync_ == const $CopyWithPlaceholder()
-          ? _value.sync_
+          : load as LoadStatus,
+      loadedAt: loadedAt == const $CopyWithPlaceholder()
+          ? _value.loadedAt
           // ignore: cast_nullable_to_non_nullable
-          : sync_ as SyncStatus,
+          : loadedAt as String?,
     );
   }
 }
@@ -128,10 +116,7 @@ extension $LibraryStateCopyWith on LibraryState {
 
 LibraryState _$LibraryStateFromJson(Map<String, dynamic> json) =>
     $checkedCreate('LibraryState', json, ($checkedConvert) {
-      $checkKeys(
-        json,
-        requiredKeys: const ['counts', 'libraries', 'outboxPending', 'sync'],
-      );
+      $checkKeys(json, requiredKeys: const ['counts', 'libraries', 'load']);
       final val = LibraryState(
         counts: $checkedConvert(
           'counts',
@@ -142,32 +127,27 @@ LibraryState _$LibraryStateFromJson(Map<String, dynamic> json) =>
           'filter',
           (v) => (v as List<dynamic>?)?.map((e) => (e as num).toInt()).toList(),
         ),
-        lastSynced: $checkedConvert('lastSynced', (v) => v as String?),
         libraries: $checkedConvert(
           'libraries',
           (v) => (v as List<dynamic>)
               .map((e) => LibraryInfo.fromJson(e as Map<String, dynamic>))
               .toList(),
         ),
-        outboxPending: $checkedConvert(
-          'outboxPending',
-          (v) => (v as num).toInt(),
+        load: $checkedConvert(
+          'load',
+          (v) => LoadStatus.fromJson(v as Map<String, dynamic>),
         ),
-        sync_: $checkedConvert(
-          'sync',
-          (v) => SyncStatus.fromJson(v as Map<String, dynamic>),
-        ),
+        loadedAt: $checkedConvert('loadedAt', (v) => v as String?),
       );
       return val;
-    }, fieldKeyMap: const {'sync_': 'sync'});
+    });
 
 Map<String, dynamic> _$LibraryStateToJson(LibraryState instance) =>
     <String, dynamic>{
       'counts': instance.counts.toJson(),
       'error': ?instance.error,
       'filter': ?instance.filter,
-      'lastSynced': ?instance.lastSynced,
       'libraries': instance.libraries.map((e) => e.toJson()).toList(),
-      'outboxPending': instance.outboxPending,
-      'sync': instance.sync_.toJson(),
+      'load': instance.load.toJson(),
+      'loadedAt': ?instance.loadedAt,
     };

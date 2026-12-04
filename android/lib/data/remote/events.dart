@@ -2,7 +2,7 @@
 // phone keeps.
 //
 // The generated client (`segue_remote_api`) turns the tagged unions
-// (`WsMessage`, `QueuePatch`, `LibraryEvent`, `SyncStatus`, `QueueSource`)
+// (`WsMessage`, `QueuePatch`, `LibraryEvent`, `LoadStatus`, `QueueSource`)
 // into one class with every field required, and its enums are closed, so a
 // new `type`, `op` or `repeat` value from a newer desktop would throw. The
 // API says every enum is open: an unknown value must be ignored, not fail.
@@ -259,20 +259,21 @@ class QueueModel {
   }
 }
 
-/// Library sync progress (`SyncStatus`: `idle` or `syncing`; open).
-class SyncModel {
-  const SyncModel({this.syncing = false, this.phase, this.done, this.total});
+/// Library load progress (`LoadStatus`: `idle` or `loading {phase, done,
+/// total}`; open). An unknown `status` is treated as idle.
+class LoadModel {
+  const LoadModel({this.loading = false, this.phase, this.done, this.total});
 
-  final bool syncing;
+  final bool loading;
   final String? phase;
   final int? done;
   final int? total;
 
-  static SyncModel parse(Object? json) {
+  static LoadModel parse(Object? json) {
     final m = _map(json);
-    if (m == null || m['status'] != 'syncing') return const SyncModel();
-    return SyncModel(
-      syncing: true,
+    if (m == null || m['status'] != 'loading') return const LoadModel();
+    return LoadModel(
+      loading: true,
       phase: _str(m['phase']),
       done: _int(m['done']),
       total: _int(m['total']),
@@ -282,25 +283,60 @@ class SyncModel {
 
 class LibraryModel {
   const LibraryModel({
-    this.sync = const SyncModel(),
+    this.load = const LoadModel(),
+    this.loadedAt,
+    this.error,
     this.songs = 0,
     this.albums = 0,
     this.artists = 0,
     this.playlists = 0,
   });
 
-  final SyncModel sync;
+  final LoadModel load;
+
+  /// When the desktop last finished loading its library; null until then.
+  final DateTime? loadedAt;
+
+  /// The last load error, when it failed.
+  final String? error;
   final int songs;
   final int albums;
   final int artists;
   final int playlists;
+
+  /// Whether library routes can be asked for content yet.
+  bool get loaded => loadedAt != null;
+
+  LibraryModel copyWith({
+    LoadModel? load,
+    Object? loadedAt = _keep,
+    Object? error = _keep,
+    int? songs,
+    int? albums,
+    int? artists,
+    int? playlists,
+  }) => LibraryModel(
+    load: load ?? this.load,
+    loadedAt: identical(loadedAt, _keep)
+        ? this.loadedAt
+        : loadedAt as DateTime?,
+    error: identical(error, _keep) ? this.error : error as String?,
+    songs: songs ?? this.songs,
+    albums: albums ?? this.albums,
+    artists: artists ?? this.artists,
+    playlists: playlists ?? this.playlists,
+  );
+
+  static const _keep = Object();
 
   static LibraryModel parse(Object? json) {
     final m = _map(json);
     if (m == null) return const LibraryModel();
     final counts = _map(m['counts']);
     return LibraryModel(
-      sync: SyncModel.parse(m['sync']),
+      load: LoadModel.parse(m['load']),
+      loadedAt: DateTime.tryParse(_str(m['loadedAt']) ?? ''),
+      error: _str(m['error']),
       songs: _int(counts?['songs']) ?? 0,
       albums: _int(counts?['albums']) ?? 0,
       artists: _int(counts?['artists']) ?? 0,
@@ -328,7 +364,7 @@ class DesktopState {
   final QueueModel queue;
   final LibraryModel library;
 
-  /// Rises when the desktop's library changed (sync finished, playlists
+  /// Rises when the desktop's library changed (load finished, playlists
   /// changed), so lists the phone shows can reload.
   final int libraryRevision;
 
@@ -377,41 +413,35 @@ class DesktopState {
 
   DesktopState _applyLibrary(LibraryEvent event, int seq) {
     switch (event) {
-      case SyncStarted():
+      case LoadStarted():
         return copyWith(
           seq: seq,
-          library: LibraryModel(
-            sync: const SyncModel(syncing: true),
-            songs: library.songs,
-            albums: library.albums,
-            artists: library.artists,
-            playlists: library.playlists,
+          library: library.copyWith(
+            load: const LoadModel(loading: true, phase: 'libraries', done: 0),
+            error: null,
           ),
         );
-      case SyncProgress(:final phase, :final done, :final total):
+      case LoadProgress(:final phase, :final done, :final total):
         return copyWith(
           seq: seq,
-          library: LibraryModel(
-            sync: SyncModel(
-              syncing: true,
+          library: library.copyWith(
+            load: LoadModel(
+              loading: true,
               phase: phase,
               done: done,
               total: total,
             ),
-            songs: library.songs,
-            albums: library.albums,
-            artists: library.artists,
-            playlists: library.playlists,
           ),
         );
-      case SyncFinished(:final songs, :final albums):
+      case LoadFinished(:final ok, :final songs, :final albums, :final error):
         return copyWith(
           seq: seq,
-          library: LibraryModel(
-            songs: songs,
-            albums: albums,
-            artists: library.artists,
-            playlists: library.playlists,
+          library: library.copyWith(
+            load: const LoadModel(),
+            loadedAt: ok ? DateTime.now().toUtc() : library.loadedAt,
+            error: ok ? null : error,
+            songs: ok ? songs : library.songs,
+            albums: ok ? albums : library.albums,
           ),
           libraryRevision: libraryRevision + 1,
         );
@@ -563,19 +593,20 @@ sealed class LibraryEvent {
     final type = _str(m?['type']);
     if (m == null || type == null) return const UnknownLibraryEvent('');
     switch (type) {
-      case 'syncStarted':
-        return SyncStarted(_str(m['mode']));
-      case 'syncProgress':
-        return SyncProgress(
+      case 'loadStarted':
+        return const LoadStarted();
+      case 'loadProgress':
+        return LoadProgress(
           phase: _str(m['phase']),
           done: _int(m['done']),
           total: _int(m['total']),
         );
-      case 'syncFinished':
-        return SyncFinished(
+      case 'loadFinished':
+        return LoadFinished(
           ok: _bool(m['ok']),
           songs: _int(m['songs']) ?? 0,
           albums: _int(m['albums']) ?? 0,
+          error: _str(m['error']),
         );
       case 'playlistsChanged':
         return const PlaylistsChanged();
@@ -589,27 +620,28 @@ sealed class LibraryEvent {
   }
 }
 
-class SyncStarted extends LibraryEvent {
-  const SyncStarted(this.mode);
-  final String? mode;
+class LoadStarted extends LibraryEvent {
+  const LoadStarted();
 }
 
-class SyncProgress extends LibraryEvent {
-  const SyncProgress({this.phase, this.done, this.total});
+class LoadProgress extends LibraryEvent {
+  const LoadProgress({this.phase, this.done, this.total});
   final String? phase;
   final int? done;
   final int? total;
 }
 
-class SyncFinished extends LibraryEvent {
-  const SyncFinished({
+class LoadFinished extends LibraryEvent {
+  const LoadFinished({
     required this.ok,
     required this.songs,
     required this.albums,
+    this.error,
   });
   final bool ok;
   final int songs;
   final int albums;
+  final String? error;
 }
 
 class PlaylistsChanged extends LibraryEvent {

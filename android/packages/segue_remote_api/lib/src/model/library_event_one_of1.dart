@@ -72,8 +72,8 @@ class LibraryEventOneOf1 {
 }
 
 enum LibraryEventOneOf1TypeEnum {
-  @JsonValue(r'syncProgress')
-  syncProgress(r'syncProgress');
+  @JsonValue(r'loadProgress')
+  loadProgress(r'loadProgress');
 
   const LibraryEventOneOf1TypeEnum(this.value);
 

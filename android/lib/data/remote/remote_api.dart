@@ -19,6 +19,43 @@ export 'package:segue_remote_api/segue_remote_api.dart'
         SearchResponse,
         SongInfo;
 
+/// The desktop has not finished loading its library, so its library routes
+/// answer 409 `libraryNotLoaded`. Screens show a loading/retry state instead
+/// of an empty library.
+class LibraryNotLoadedException implements Exception {
+  const LibraryNotLoadedException();
+
+  @override
+  String toString() => 'LibraryNotLoadedException';
+}
+
+/// The problem type the desktop uses for [LibraryNotLoadedException].
+const libraryNotLoadedType = 'urn:segue:problem:libraryNotLoaded';
+
+/// Whether [error] is the desktop's "library not loaded" answer. The type is
+/// preferred; a bare 409 on a library route is enough.
+bool isLibraryNotLoaded(Object error) {
+  if (error is LibraryNotLoadedException) return true;
+  if (error is! DioException || error.response?.statusCode != 409) {
+    return false;
+  }
+  final data = error.response?.data;
+  if (data is Map) {
+    final type = data['type'];
+    return type == null || type == libraryNotLoadedType;
+  }
+  return true;
+}
+
+Future<T> _libraryCall<T>(Future<T> Function() call) async {
+  try {
+    return await call();
+  } on DioException catch (error) {
+    if (isLibraryNotLoaded(error)) throw const LibraryNotLoadedException();
+    rethrow;
+  }
+}
+
 /// What to put in the queue. Hand-written because the generated model of the
 /// tagged `QueueSource` union cannot be built correctly.
 sealed class QueueSource {
@@ -198,11 +235,13 @@ class DioRemoteApi implements RemoteApi {
     int offset = 0,
     int limit = 60,
     String? sort,
-  }) async => (await _api.getLibraryApi().listAlbums(
-    offset: offset,
-    limit: limit,
-    sort: _albumSort(sort),
-  )).data!;
+  }) async => _libraryCall(
+    () async => (await _api.getLibraryApi().listAlbums(
+      offset: offset,
+      limit: limit,
+      sort: _albumSort(sort),
+    )).data!,
+  );
 
   /// Maps a sort name to the spec's enum; unknown names fall back to the
   /// server default.
@@ -213,31 +252,40 @@ class DioRemoteApi implements RemoteApi {
       .firstOrNull;
 
   @override
-  Future<gen.AlbumDetail> album(String id) async =>
-      (await _api.getLibraryApi().getAlbum(id: id)).data!;
+  Future<gen.AlbumDetail> album(String id) => _libraryCall(
+    () async => (await _api.getLibraryApi().getAlbum(id: id)).data!,
+  );
 
   @override
-  Future<gen.ArtistPage> artists({int offset = 0, int limit = 100}) async =>
-      (await _api.getLibraryApi().listArtists(
-        offset: offset,
-        limit: limit,
-      )).data!;
+  Future<gen.ArtistPage> artists({int offset = 0, int limit = 100}) =>
+      _libraryCall(
+        () async => (await _api.getLibraryApi().listArtists(
+          offset: offset,
+          limit: limit,
+        )).data!,
+      );
 
   @override
-  Future<gen.ArtistDetail> artist(String id) async =>
-      (await _api.getLibraryApi().getArtist(id: id)).data!;
+  Future<gen.ArtistDetail> artist(String id) => _libraryCall(
+    () async => (await _api.getLibraryApi().getArtist(id: id)).data!,
+  );
 
   @override
-  Future<gen.SearchResponse> search(String query, {int limit = 20}) async =>
-      (await _api.getLibraryApi().search(q: query, limit: limit)).data!;
+  Future<gen.SearchResponse> search(String query, {int limit = 20}) =>
+      _libraryCall(
+        () async =>
+            (await _api.getLibraryApi().search(q: query, limit: limit)).data!,
+      );
 
   @override
-  Future<List<gen.PlaylistInfo>> playlists() async =>
-      (await _api.getPlaylistsApi().listPlaylists()).data!.items;
+  Future<List<gen.PlaylistInfo>> playlists() => _libraryCall(
+    () async => (await _api.getPlaylistsApi().listPlaylists()).data!.items,
+  );
 
   @override
-  Future<gen.PlaylistDetail> playlist(String id) async =>
-      (await _api.getPlaylistsApi().getPlaylist(id: id)).data!;
+  Future<gen.PlaylistDetail> playlist(String id) => _libraryCall(
+    () async => (await _api.getPlaylistsApi().getPlaylist(id: id)).data!,
+  );
 
   @override
   Future<gen.Lyrics> lyrics(String songId) async =>

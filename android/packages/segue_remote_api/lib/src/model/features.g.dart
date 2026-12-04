@@ -15,6 +15,8 @@ abstract class _$FeaturesCWProxy {
 
   Features outputs(bool outputs);
 
+  Features smartPlaylistEditing(bool smartPlaylistEditing);
+
   Features smartPlaylistsReadOnly(bool smartPlaylistsReadOnly);
 
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `Features(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
@@ -28,6 +30,7 @@ abstract class _$FeaturesCWProxy {
     bool events,
     bool lyrics,
     bool outputs,
+    bool smartPlaylistEditing,
     bool smartPlaylistsReadOnly,
   });
 }
@@ -51,6 +54,10 @@ class _$FeaturesCWProxyImpl implements _$FeaturesCWProxy {
   Features outputs(bool outputs) => this(outputs: outputs);
 
   @override
+  Features smartPlaylistEditing(bool smartPlaylistEditing) =>
+      this(smartPlaylistEditing: smartPlaylistEditing);
+
+  @override
   Features smartPlaylistsReadOnly(bool smartPlaylistsReadOnly) =>
       this(smartPlaylistsReadOnly: smartPlaylistsReadOnly);
 
@@ -66,6 +73,7 @@ class _$FeaturesCWProxyImpl implements _$FeaturesCWProxy {
     Object? events = const $CopyWithPlaceholder(),
     Object? lyrics = const $CopyWithPlaceholder(),
     Object? outputs = const $CopyWithPlaceholder(),
+    Object? smartPlaylistEditing = const $CopyWithPlaceholder(),
     Object? smartPlaylistsReadOnly = const $CopyWithPlaceholder(),
   }) {
     return Features(
@@ -85,6 +93,10 @@ class _$FeaturesCWProxyImpl implements _$FeaturesCWProxy {
           ? _value.outputs
           // ignore: cast_nullable_to_non_nullable
           : outputs as bool,
+      smartPlaylistEditing: smartPlaylistEditing == const $CopyWithPlaceholder()
+          ? _value.smartPlaylistEditing
+          // ignore: cast_nullable_to_non_nullable
+          : smartPlaylistEditing as bool,
       smartPlaylistsReadOnly:
           smartPlaylistsReadOnly == const $CopyWithPlaceholder()
           ? _value.smartPlaylistsReadOnly
@@ -113,6 +125,7 @@ Features _$FeaturesFromJson(Map<String, dynamic> json) =>
           'events',
           'lyrics',
           'outputs',
+          'smartPlaylistEditing',
           'smartPlaylistsReadOnly',
         ],
       );
@@ -121,6 +134,10 @@ Features _$FeaturesFromJson(Map<String, dynamic> json) =>
         events: $checkedConvert('events', (v) => v as bool),
         lyrics: $checkedConvert('lyrics', (v) => v as bool),
         outputs: $checkedConvert('outputs', (v) => v as bool),
+        smartPlaylistEditing: $checkedConvert(
+          'smartPlaylistEditing',
+          (v) => v as bool,
+        ),
         smartPlaylistsReadOnly: $checkedConvert(
           'smartPlaylistsReadOnly',
           (v) => v as bool,
@@ -134,5 +151,6 @@ Map<String, dynamic> _$FeaturesToJson(Features instance) => <String, dynamic>{
   'events': instance.events,
   'lyrics': instance.lyrics,
   'outputs': instance.outputs,
+  'smartPlaylistEditing': instance.smartPlaylistEditing,
   'smartPlaylistsReadOnly': instance.smartPlaylistsReadOnly,
 };

@@ -6,6 +6,73 @@ import '../../l10n/app_localizations.dart';
 import '../../state/session.dart';
 import '../theme.dart';
 
+/// The desktop's library load state: progress, "Loaded 14:32", or a retry
+/// prompt before the first load finishes.
+class LibraryStatusLine extends ConsumerWidget {
+  const LibraryStatusLine({super.key, this.onRetry});
+
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l = AppLocalizations.of(context);
+    final library = ref.watch(sessionProvider.select((s) => s.data?.library));
+    if (library == null) return const SizedBox.shrink();
+    final load = library.load;
+    if (load.loading) {
+      final done = load.done ?? 0;
+      final total = load.total;
+      final text = total == null
+          ? l.loadingCount(done)
+          : l.loadingProgress(done, total);
+      return Row(
+        key: const ValueKey('library-loading'),
+        children: [
+          const SizedBox(
+            width: 14,
+            height: 14,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            text,
+            style: const TextStyle(fontSize: 12, color: SegueColors.darkMuted),
+          ),
+        ],
+      );
+    }
+    final loadedAt = library.loadedAt;
+    if (loadedAt != null) {
+      final time = MaterialLocalizations.of(
+        context,
+      ).formatTimeOfDay(TimeOfDay.fromDateTime(loadedAt.toLocal()));
+      return Text(
+        l.libraryLoaded(time),
+        key: const ValueKey('library-loaded'),
+        style: const TextStyle(fontSize: 12, color: SegueColors.darkMuted),
+      );
+    }
+    return Row(
+      key: const ValueKey('library-not-loaded'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Icon(Icons.hourglass_empty, size: 15, color: SegueColors.amber),
+        const SizedBox(width: 7),
+        Expanded(
+          child: Text(
+            library.error == null
+                ? l.libraryNotLoadedBody
+                : l.libraryLoadFailedBody,
+            style: const TextStyle(fontSize: 12, color: SegueColors.darkMuted),
+          ),
+        ),
+        if (onRetry != null)
+          TextButton(onPressed: onRetry, child: Text(l.retry)),
+      ],
+    );
+  }
+}
+
 /// Shown instead of a tab's content when no desktop is connected.
 ///
 /// Returns null while the desktop is connected and has sent its state.

@@ -3,12 +3,10 @@
 //
 
 // ignore_for_file: unused_element
-import 'package:segue_remote_api/src/model/sync_status_one_of.dart';
-import 'package:segue_remote_api/src/model/sync_status_one_of1.dart';
 import 'package:copy_with_extension/copy_with_extension.dart';
 import 'package:json_annotation/json_annotation.dart';
 
-part 'sync_status.g.dart';
+part 'load_status_one_of1.g.dart';
 
 @CopyWith()
 @JsonSerializable(
@@ -17,35 +15,29 @@ part 'sync_status.g.dart';
   disallowUnrecognizedKeys: false,
   explicitToJson: true,
 )
-class SyncStatus {
-  /// Returns a new [SyncStatus] instance.
-  SyncStatus({
-    required this.status,
-
+class LoadStatusOneOf1 {
+  /// Returns a new [LoadStatusOneOf1] instance.
+  LoadStatusOneOf1({
     required this.done,
-
-    required this.mode,
 
     required this.phase,
 
+    required this.status,
+
     this.total,
   });
-
-  @JsonKey(name: r'status', required: true, includeIfNull: false)
-  final SyncStatusStatusEnum status;
 
   /// Items done in this phase.
   // minimum: 0
   @JsonKey(name: r'done', required: true, includeIfNull: false)
   final int done;
 
-  /// `full` or `incremental`.
-  @JsonKey(name: r'mode', required: true, includeIfNull: false)
-  final String mode;
-
-  /// Phase name: `libraries`, `albums`, `songs`, `prune`, `playlists`.
+  /// Phase name: `libraries`, `artists`, `albums`, `songs`, `playlists`, `totals`.
   @JsonKey(name: r'phase', required: true, includeIfNull: false)
   final String phase;
+
+  @JsonKey(name: r'status', required: true, includeIfNull: false)
+  final LoadStatusOneOf1StatusEnum status;
 
   /// Items expected, when known.
   // minimum: 0
@@ -55,25 +47,23 @@ class SyncStatus {
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is SyncStatus &&
-          other.status == status &&
+      other is LoadStatusOneOf1 &&
           other.done == done &&
-          other.mode == mode &&
           other.phase == phase &&
+          other.status == status &&
           other.total == total;
 
   @override
   int get hashCode =>
-      status.hashCode +
       done.hashCode +
-      mode.hashCode +
       phase.hashCode +
-      total.hashCode;
+      status.hashCode +
+      (total == null ? 0 : total.hashCode);
 
-  factory SyncStatus.fromJson(Map<String, dynamic> json) =>
-      _$SyncStatusFromJson(json);
+  factory LoadStatusOneOf1.fromJson(Map<String, dynamic> json) =>
+      _$LoadStatusOneOf1FromJson(json);
 
-  Map<String, dynamic> toJson() => _$SyncStatusToJson(this);
+  Map<String, dynamic> toJson() => _$LoadStatusOneOf1ToJson(this);
 
   @override
   String toString() {
@@ -81,11 +71,11 @@ class SyncStatus {
   }
 }
 
-enum SyncStatusStatusEnum {
-  @JsonValue(r'syncing')
-  syncing(r'syncing');
+enum LoadStatusOneOf1StatusEnum {
+  @JsonValue(r'loading')
+  loading(r'loading');
 
-  const SyncStatusStatusEnum(this.value);
+  const LoadStatusOneOf1StatusEnum(this.value);
 
   final String value;
 

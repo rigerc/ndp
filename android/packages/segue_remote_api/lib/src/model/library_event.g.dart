@@ -7,8 +7,6 @@ part of 'library_event.dart';
 // **************************************************************************
 
 abstract class _$LibraryEventCWProxy {
-  LibraryEvent mode(String mode);
-
   LibraryEvent type(LibraryEventTypeEnum type);
 
   LibraryEvent done(int done);
@@ -23,8 +21,6 @@ abstract class _$LibraryEventCWProxy {
 
   LibraryEvent ok(bool ok);
 
-  LibraryEvent pruned(int pruned);
-
   LibraryEvent songs(int songs);
 
   LibraryEvent id(String id);
@@ -36,7 +32,6 @@ abstract class _$LibraryEventCWProxy {
   /// LibraryEvent(...).copyWith(id: 12, name: "My name")
   /// ````
   LibraryEvent call({
-    String mode,
     LibraryEventTypeEnum type,
     int done,
     String phase,
@@ -44,7 +39,6 @@ abstract class _$LibraryEventCWProxy {
     int albums,
     String? error,
     bool ok,
-    int pruned,
     int songs,
     String id,
   });
@@ -55,9 +49,6 @@ class _$LibraryEventCWProxyImpl implements _$LibraryEventCWProxy {
   const _$LibraryEventCWProxyImpl(this._value);
 
   final LibraryEvent _value;
-
-  @override
-  LibraryEvent mode(String mode) => this(mode: mode);
 
   @override
   LibraryEvent type(LibraryEventTypeEnum type) => this(type: type);
@@ -81,9 +72,6 @@ class _$LibraryEventCWProxyImpl implements _$LibraryEventCWProxy {
   LibraryEvent ok(bool ok) => this(ok: ok);
 
   @override
-  LibraryEvent pruned(int pruned) => this(pruned: pruned);
-
-  @override
   LibraryEvent songs(int songs) => this(songs: songs);
 
   @override
@@ -97,7 +85,6 @@ class _$LibraryEventCWProxyImpl implements _$LibraryEventCWProxy {
   /// LibraryEvent(...).copyWith(id: 12, name: "My name")
   /// ````
   LibraryEvent call({
-    Object? mode = const $CopyWithPlaceholder(),
     Object? type = const $CopyWithPlaceholder(),
     Object? done = const $CopyWithPlaceholder(),
     Object? phase = const $CopyWithPlaceholder(),
@@ -105,15 +92,10 @@ class _$LibraryEventCWProxyImpl implements _$LibraryEventCWProxy {
     Object? albums = const $CopyWithPlaceholder(),
     Object? error = const $CopyWithPlaceholder(),
     Object? ok = const $CopyWithPlaceholder(),
-    Object? pruned = const $CopyWithPlaceholder(),
     Object? songs = const $CopyWithPlaceholder(),
     Object? id = const $CopyWithPlaceholder(),
   }) {
     return LibraryEvent(
-      mode: mode == const $CopyWithPlaceholder()
-          ? _value.mode
-          // ignore: cast_nullable_to_non_nullable
-          : mode as String,
       type: type == const $CopyWithPlaceholder()
           ? _value.type
           // ignore: cast_nullable_to_non_nullable
@@ -142,10 +124,6 @@ class _$LibraryEventCWProxyImpl implements _$LibraryEventCWProxy {
           ? _value.ok
           // ignore: cast_nullable_to_non_nullable
           : ok as bool,
-      pruned: pruned == const $CopyWithPlaceholder()
-          ? _value.pruned
-          // ignore: cast_nullable_to_non_nullable
-          : pruned as int,
       songs: songs == const $CopyWithPlaceholder()
           ? _value.songs
           // ignore: cast_nullable_to_non_nullable
@@ -173,19 +151,16 @@ LibraryEvent _$LibraryEventFromJson(Map<String, dynamic> json) =>
       $checkKeys(
         json,
         requiredKeys: const [
-          'mode',
           'type',
           'done',
           'phase',
           'albums',
           'ok',
-          'pruned',
           'songs',
           'id',
         ],
       );
       final val = LibraryEvent(
-        mode: $checkedConvert('mode', (v) => v as String),
         type: $checkedConvert(
           'type',
           (v) => $enumDecode(_$LibraryEventTypeEnumEnumMap, v),
@@ -196,7 +171,6 @@ LibraryEvent _$LibraryEventFromJson(Map<String, dynamic> json) =>
         albums: $checkedConvert('albums', (v) => (v as num).toInt()),
         error: $checkedConvert('error', (v) => v as String?),
         ok: $checkedConvert('ok', (v) => v as bool),
-        pruned: $checkedConvert('pruned', (v) => (v as num).toInt()),
         songs: $checkedConvert('songs', (v) => (v as num).toInt()),
         id: $checkedConvert('id', (v) => v as String),
       );
@@ -205,7 +179,6 @@ LibraryEvent _$LibraryEventFromJson(Map<String, dynamic> json) =>
 
 Map<String, dynamic> _$LibraryEventToJson(LibraryEvent instance) =>
     <String, dynamic>{
-      'mode': instance.mode,
       'type': _$LibraryEventTypeEnumEnumMap[instance.type]!,
       'done': instance.done,
       'phase': instance.phase,
@@ -213,15 +186,14 @@ Map<String, dynamic> _$LibraryEventToJson(LibraryEvent instance) =>
       'albums': instance.albums,
       'error': ?instance.error,
       'ok': instance.ok,
-      'pruned': instance.pruned,
       'songs': instance.songs,
       'id': instance.id,
     };
 
 const _$LibraryEventTypeEnumEnumMap = {
-  LibraryEventTypeEnum.syncStarted: 'syncStarted',
-  LibraryEventTypeEnum.syncProgress: 'syncProgress',
-  LibraryEventTypeEnum.syncFinished: 'syncFinished',
+  LibraryEventTypeEnum.loadStarted: 'loadStarted',
+  LibraryEventTypeEnum.loadProgress: 'loadProgress',
+  LibraryEventTypeEnum.loadFinished: 'loadFinished',
   LibraryEventTypeEnum.playlistsChanged: 'playlistsChanged',
   LibraryEventTypeEnum.songChanged: 'songChanged',
   LibraryEventTypeEnum.filterChanged: 'filterChanged',

@@ -55,6 +55,36 @@
   "noLyrics": "No lyrics for this song.",
   "commandFailed": "The desktop did not accept that.",
   "loadFailed": "Could not load this from the desktop.",
+  "libraryNotLoaded": "Library not loaded",
+  "libraryNotLoadedBody": "The desktop has not finished loading its library. This page fills in when it does.",
+  "libraryLoadFailedBody": "The desktop could not load its library. Check it there, then try again.",
+  "loadingProgress": "Loading… {done} of {total}",
+  "@loadingProgress": {
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "loadingCount": "Loading… {done}",
+  "@loadingCount": {
+    "placeholders": {
+      "done": {
+        "type": "int"
+      }
+    }
+  },
+  "libraryLoaded": "Loaded {time}",
+  "@libraryLoaded": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
   "searchHint": "Search desktop library",
   "clearSearch": "Clear search",
   "tabPlaylists": "Playlists",

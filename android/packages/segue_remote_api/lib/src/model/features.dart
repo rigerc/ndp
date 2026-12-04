@@ -26,6 +26,8 @@ class Features {
 
     required this.outputs,
 
+    required this.smartPlaylistEditing,
+
     required this.smartPlaylistsReadOnly,
   });
 
@@ -45,6 +47,10 @@ class Features {
   @JsonKey(name: r'outputs', required: true, includeIfNull: false)
   final bool outputs;
 
+  /// Smart playlists can be created, changed and deleted (`/smart/fields`, `/smart/preview`, `POST /playlists`, `PUT` and `DELETE /playlists/{id}`). Saving still needs the desktop's server to allow it; see problem type `nativeApiUnavailable`.
+  @JsonKey(name: r'smartPlaylistEditing', required: true, includeIfNull: false)
+  final bool smartPlaylistEditing;
+
   /// `GET /playlists/{id}` returns the rules of smart playlists.
   @JsonKey(
     name: r'smartPlaylistsReadOnly',
@@ -61,6 +67,7 @@ class Features {
           other.events == events &&
           other.lyrics == lyrics &&
           other.outputs == outputs &&
+          other.smartPlaylistEditing == smartPlaylistEditing &&
           other.smartPlaylistsReadOnly == smartPlaylistsReadOnly;
 
   @override
@@ -69,6 +76,7 @@ class Features {
       events.hashCode +
       lyrics.hashCode +
       outputs.hashCode +
+      smartPlaylistEditing.hashCode +
       smartPlaylistsReadOnly.hashCode;
 
   factory Features.fromJson(Map<String, dynamic> json) =>

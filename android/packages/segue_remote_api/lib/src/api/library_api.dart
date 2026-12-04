@@ -367,7 +367,7 @@ class LibraryApi {
     );
   }
 
-  /// Searches the desktop&#39;s local library copy. Works while the desktop is offline.
+  /// Searches the desktop&#39;s loaded library. Answers &#x60;libraryNotLoaded&#x60; (409) until the first load finishes.
   ///
   ///
   /// Parameters:

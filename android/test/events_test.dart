@@ -160,38 +160,41 @@ void main() {
   });
 
   group('library events', () {
-    test('sync progress, finish and playlist changes', () {
+    test('load progress, finish and playlist changes', () {
+      final loadedAt = base.library.loadedAt;
       var s = applyAll(base, [
         {
           'seq': 11,
           'type': 'library',
-          'data': {'type': 'syncStarted', 'mode': 'full'},
+          'data': {'type': 'loadStarted'},
         },
         {
           'seq': 12,
           'type': 'library',
           'data': {
-            'type': 'syncProgress',
+            'type': 'loadProgress',
             'phase': 'songs',
             'done': 5,
             'total': 50,
           },
         },
       ]);
-      expect(s.library.sync.syncing, isTrue);
-      expect(s.library.sync.done, 5);
+      expect(s.library.load.loading, isTrue);
+      expect(s.library.load.phase, 'songs');
+      expect(s.library.load.done, 5);
+      expect(s.library.load.total, 50);
+      expect(s.library.loadedAt, loadedAt, reason: 'kept during a reload');
       final before = s.libraryRevision;
       s = applyAll(s, [
         {
           'seq': 13,
           'type': 'library',
           'data': {
-            'type': 'syncFinished',
+            'type': 'loadFinished',
             'ok': true,
-            'mode': 'full',
             'songs': 30,
             'albums': 6,
-            'pruned': 0,
+            'error': null,
           },
         },
         {
@@ -200,9 +203,44 @@ void main() {
           'data': {'type': 'playlistsChanged'},
         },
       ]);
-      expect(s.library.sync.syncing, isFalse);
+      expect(s.library.load.loading, isFalse);
       expect(s.library.songs, 30);
+      expect(s.library.albums, 6);
+      expect(s.library.loadedAt, isNotNull);
+      expect(s.library.error, isNull);
       expect(s.libraryRevision, before + 2);
+    });
+
+    test('a failed load keeps the last load time and records the error', () {
+      final loadedAt = base.library.loadedAt;
+      final before = base.libraryRevision;
+      final s = applyAll(base, [
+        {
+          'seq': 11,
+          'type': 'library',
+          'data': {
+            'type': 'loadFinished',
+            'ok': false,
+            'songs': 0,
+            'albums': 0,
+            'error': 'search3 failed',
+          },
+        },
+      ]);
+      expect(s.library.loadedAt, loadedAt);
+      expect(s.library.error, 'search3 failed');
+      expect(s.library.songs, 3, reason: 'counts are kept');
+      expect(s.libraryRevision, before + 1);
+    });
+
+    test('a snapshot without loadedAt is not loaded', () {
+      final s = applyAll(const DesktopState(), [
+        snapshotFrame(10, libraryLoaded: false, libraryLoading: true),
+      ]);
+      expect(s.library.loaded, isFalse);
+      expect(s.library.load.loading, isTrue);
+      expect(s.library.load.done, 5);
+      expect(s.library.loadedAt, isNull);
     });
   });
 
@@ -252,13 +290,14 @@ void main() {
       expect(s.playback.repeat, 'shuffle-all');
     });
 
-    test('unknown sync status in a snapshot is idle', () {
+    test('unknown load status in a snapshot is idle', () {
       final frame = snapshotFrame(30);
-      ((frame['data']! as Map)['library']! as Map)['sync'] = {
+      ((frame['data']! as Map)['library']! as Map)['load'] = {
         'status': 'hibernating',
       };
       final s = applyAll(const DesktopState(), [frame]);
-      expect(s.library.sync.syncing, isFalse);
+      expect(s.library.load.loading, isFalse);
+      expect(s.library.loaded, isTrue);
     });
 
     test('malformed frames parse to null', () {

@@ -116,5 +116,5 @@ Map<String, dynamic> _$LibraryEventOneOf1ToJson(LibraryEventOneOf1 instance) =>
     };
 
 const _$LibraryEventOneOf1TypeEnumEnumMap = {
-  LibraryEventOneOf1TypeEnum.syncProgress: 'syncProgress',
+  LibraryEventOneOf1TypeEnum.loadProgress: 'loadProgress',
 };

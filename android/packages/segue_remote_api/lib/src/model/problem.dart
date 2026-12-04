@@ -3,6 +3,7 @@
 //
 
 // ignore_for_file: unused_element
+import 'package:segue_remote_api/src/model/problem_issue.dart';
 import 'package:copy_with_extension/copy_with_extension.dart';
 import 'package:json_annotation/json_annotation.dart';
 
@@ -20,6 +21,8 @@ class Problem {
   Problem({
     this.detail,
 
+    this.issues,
+
     this.retryAfterSeconds,
 
     required this.status,
@@ -32,6 +35,10 @@ class Problem {
   /// Details about this occurrence, for logs and developers.
   @JsonKey(name: r'detail', required: false, includeIfNull: false)
   final String? detail;
+
+  /// For smart playlist rules that fail validation: every problem found, with the place in the rules and a sentence for the user. Absent for other problems.
+  @JsonKey(name: r'issues', required: false, includeIfNull: false)
+  final List<ProblemIssue>? issues;
 
   /// For rate limiting (429): seconds until the next attempt may succeed.
   // minimum: 0
@@ -56,6 +63,7 @@ class Problem {
       identical(this, other) ||
       other is Problem &&
           other.detail == detail &&
+          other.issues == issues &&
           other.retryAfterSeconds == retryAfterSeconds &&
           other.status == status &&
           other.title == title &&
@@ -64,6 +72,7 @@ class Problem {
   @override
   int get hashCode =>
       (detail == null ? 0 : detail.hashCode) +
+      (issues == null ? 0 : issues.hashCode) +
       (retryAfterSeconds == null ? 0 : retryAfterSeconds.hashCode) +
       status.hashCode +
       title.hashCode +

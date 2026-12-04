@@ -249,6 +249,37 @@ Widget asyncView<T>(
   required VoidCallback onRetry,
 }) {
   final l = AppLocalizations.of(context);
+  // A library that is not loaded errors on every fetch and is immediately
+  // refetched when the desktop's load finishes; `when` would keep showing a
+  // spinner for that loading-with-error state.
+  if (value.hasError && isLibraryNotLoaded(value.error!)) {
+    return Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        children: [
+          const Icon(
+            Icons.hourglass_empty,
+            size: 20,
+            color: SegueColors.darkMuted,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            l.libraryNotLoaded,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            l.libraryNotLoadedBody,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: SegueColors.darkMuted),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton(onPressed: onRetry, child: Text(l.retry)),
+        ],
+      ),
+    );
+  }
   return value.when(
     data: data,
     loading: () => const Padding(

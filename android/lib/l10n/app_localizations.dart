@@ -340,6 +340,42 @@ abstract class AppLocalizations {
   /// **'Could not load this from the desktop.'**
   String get loadFailed;
 
+  /// No description provided for @libraryNotLoaded.
+  ///
+  /// In en, this message translates to:
+  /// **'Library not loaded'**
+  String get libraryNotLoaded;
+
+  /// No description provided for @libraryNotLoadedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The desktop has not finished loading its library. This page fills in when it does.'**
+  String get libraryNotLoadedBody;
+
+  /// No description provided for @libraryLoadFailedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The desktop could not load its library. Check it there, then try again.'**
+  String get libraryLoadFailedBody;
+
+  /// No description provided for @loadingProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading… {done} of {total}'**
+  String loadingProgress(int done, int total);
+
+  /// No description provided for @loadingCount.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading… {done}'**
+  String loadingCount(int done);
+
+  /// No description provided for @libraryLoaded.
+  ///
+  /// In en, this message translates to:
+  /// **'Loaded {time}'**
+  String libraryLoaded(String time);
+
   /// No description provided for @searchHint.
   ///
   /// In en, this message translates to:

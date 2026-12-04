@@ -93,7 +93,7 @@ Class | Method | HTTP request | Description
 [*LibraryApi*](doc/LibraryApi.md) | [**getArtist**](doc/LibraryApi.md#getartist) | **GET** /remote/v1/library/artists/{id} | One artist and their albums.
 [*LibraryApi*](doc/LibraryApi.md) | [**listAlbums**](doc/LibraryApi.md#listalbums) | **GET** /remote/v1/library/albums | A page of albums, newest first by default.
 [*LibraryApi*](doc/LibraryApi.md) | [**listArtists**](doc/LibraryApi.md#listartists) | **GET** /remote/v1/library/artists | A page of artists by name.
-[*LibraryApi*](doc/LibraryApi.md) | [**search**](doc/LibraryApi.md#search) | **GET** /remote/v1/library/search | Searches the desktop&#39;s local library copy. Works while the desktop is offline.
+[*LibraryApi*](doc/LibraryApi.md) | [**search**](doc/LibraryApi.md#search) | **GET** /remote/v1/library/search | Searches the desktop&#39;s loaded library. Answers &#x60;libraryNotLoaded&#x60; (409) until the first load finishes.
 [*OutputsApi*](doc/OutputsApi.md) | [**listOutputs**](doc/OutputsApi.md#listoutputs) | **GET** /remote/v1/outputs | The audio devices of the desktop and the selected one.
 [*OutputsApi*](doc/OutputsApi.md) | [**selectOutput**](doc/OutputsApi.md#selectoutput) | **PUT** /remote/v1/outputs/current | Switches the desktop&#39;s audio device; &#x60;null&#x60; selects the system default.
 [*PairingApi*](doc/PairingApi.md) | [**pair**](doc/PairingApi.md#pair) | **POST** /remote/v1/pair | Trades a one-time code (or a proof of it) for a device token.
@@ -105,8 +105,13 @@ Class | Method | HTTP request | Description
 [*PlayerApi*](doc/PlayerApi.md) | [**setMode**](doc/PlayerApi.md#setmode) | **PUT** /remote/v1/player/mode | Sets shuffle and/or repeat.
 [*PlayerApi*](doc/PlayerApi.md) | [**setVolume**](doc/PlayerApi.md#setvolume) | **PUT** /remote/v1/player/volume | Sets the volume of the desktop&#39;s player.
 [*PlayerApi*](doc/PlayerApi.md) | [**togglePlayback**](doc/PlayerApi.md#toggleplayback) | **POST** /remote/v1/player/toggle | Plays when paused or stopped, pauses when playing.
+[*PlaylistsApi*](doc/PlaylistsApi.md) | [**createSmartPlaylist**](doc/PlaylistsApi.md#createsmartplaylist) | **POST** /remote/v1/playlists | Creates a smart playlist on the desktop&#39;s server.
+[*PlaylistsApi*](doc/PlaylistsApi.md) | [**deletePlaylist**](doc/PlaylistsApi.md#deleteplaylist) | **DELETE** /remote/v1/playlists/{id} | Deletes a playlist of either kind.
 [*PlaylistsApi*](doc/PlaylistsApi.md) | [**getPlaylist**](doc/PlaylistsApi.md#getplaylist) | **GET** /remote/v1/playlists/{id} | One playlist and its songs. Smart playlists include their rules JSON when the desktop can read them (see &#x60;features.smartPlaylistsReadOnly&#x60;).
+[*PlaylistsApi*](doc/PlaylistsApi.md) | [**getSmartFields**](doc/PlaylistsApi.md#getsmartfields) | **GET** /remote/v1/smart/fields | The fields, operators and templates of the smart playlist editor.
 [*PlaylistsApi*](doc/PlaylistsApi.md) | [**listPlaylists**](doc/PlaylistsApi.md#listplaylists) | **GET** /remote/v1/playlists | All playlists by name.
+[*PlaylistsApi*](doc/PlaylistsApi.md) | [**previewSmart**](doc/PlaylistsApi.md#previewsmart) | **POST** /remote/v1/smart/preview | Evaluates rules against the desktop&#39;s copy of the library: how many songs match and the first 50. Rules that cannot be evaluated locally (for example fields only the server knows) answer 422 with problem type &#x60;previewUnavailable&#x60;.
+[*PlaylistsApi*](doc/PlaylistsApi.md) | [**updateSmartPlaylist**](doc/PlaylistsApi.md#updatesmartplaylist) | **PUT** /remote/v1/playlists/{id} | Changes a smart playlist. Only the fields that are present change.
 [*QueueApi*](doc/QueueApi.md) | [**addToQueue**](doc/QueueApi.md#addtoqueue) | **POST** /remote/v1/queue/items | Adds songs after the current entry or at the end.
 [*QueueApi*](doc/QueueApi.md) | [**clearQueue**](doc/QueueApi.md#clearqueue) | **DELETE** /remote/v1/queue/items | Empties the queue and stops playback.
 [*QueueApi*](doc/QueueApi.md) | [**getQueue**](doc/QueueApi.md#getqueue) | **GET** /remote/v1/queue | The queue.
@@ -135,6 +140,8 @@ Class | Method | HTTP request | Description
  - [AudioFormat](doc/AudioFormat.md)
  - [Capabilities](doc/Capabilities.md)
  - [CountsInfo](doc/CountsInfo.md)
+ - [CreateSmartPlaylist](doc/CreateSmartPlaylist.md)
+ - [CreatedPlaylist](doc/CreatedPlaylist.md)
  - [CurrentOutput](doc/CurrentOutput.md)
  - [DesktopInfo](doc/DesktopInfo.md)
  - [Features](doc/Features.md)
@@ -149,6 +156,9 @@ Class | Method | HTTP request | Description
  - [LibraryInfo](doc/LibraryInfo.md)
  - [LibraryMessage](doc/LibraryMessage.md)
  - [LibraryState](doc/LibraryState.md)
+ - [LoadStatus](doc/LoadStatus.md)
+ - [LoadStatusOneOf](doc/LoadStatusOneOf.md)
+ - [LoadStatusOneOf1](doc/LoadStatusOneOf1.md)
  - [LoveRequest](doc/LoveRequest.md)
  - [LyricLine](doc/LyricLine.md)
  - [Lyrics](doc/Lyrics.md)
@@ -169,6 +179,7 @@ Class | Method | HTTP request | Description
  - [PlaylistList](doc/PlaylistList.md)
  - [PositionAnchor](doc/PositionAnchor.md)
  - [Problem](doc/Problem.md)
+ - [ProblemIssue](doc/ProblemIssue.md)
  - [QueueChange](doc/QueueChange.md)
  - [QueueEvent](doc/QueueEvent.md)
  - [QueueItem](doc/QueueItem.md)
@@ -196,13 +207,16 @@ Class | Method | HTTP request | Description
  - [SearchResponse](doc/SearchResponse.md)
  - [SeekRequest](doc/SeekRequest.md)
  - [SelectOutputRequest](doc/SelectOutputRequest.md)
+ - [SmartCatalog](doc/SmartCatalog.md)
+ - [SmartField](doc/SmartField.md)
+ - [SmartPreview](doc/SmartPreview.md)
+ - [SmartPreviewRequest](doc/SmartPreviewRequest.md)
+ - [SmartTemplate](doc/SmartTemplate.md)
  - [Snapshot](doc/Snapshot.md)
  - [SnapshotMessage](doc/SnapshotMessage.md)
  - [SongInfo](doc/SongInfo.md)
  - [SourceKind](doc/SourceKind.md)
- - [SyncStatus](doc/SyncStatus.md)
- - [SyncStatusOneOf](doc/SyncStatusOneOf.md)
- - [SyncStatusOneOf1](doc/SyncStatusOneOf1.md)
+ - [UpdateSmartPlaylist](doc/UpdateSmartPlaylist.md)
  - [VolumeRequest](doc/VolumeRequest.md)
  - [WsMessage](doc/WsMessage.md)
 

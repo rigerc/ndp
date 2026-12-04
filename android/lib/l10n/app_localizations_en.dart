@@ -137,6 +137,32 @@ class AppLocalizationsEn extends AppLocalizations {
   String get loadFailed => 'Could not load this from the desktop.';
 
   @override
+  String get libraryNotLoaded => 'Library not loaded';
+
+  @override
+  String get libraryNotLoadedBody =>
+      'The desktop has not finished loading its library. This page fills in when it does.';
+
+  @override
+  String get libraryLoadFailedBody =>
+      'The desktop could not load its library. Check it there, then try again.';
+
+  @override
+  String loadingProgress(int done, int total) {
+    return 'Loading… $done of $total';
+  }
+
+  @override
+  String loadingCount(int done) {
+    return 'Loading… $done';
+  }
+
+  @override
+  String libraryLoaded(String time) {
+    return 'Loaded $time';
+  }
+
+  @override
   String get searchHint => 'Search desktop library';
 
   @override

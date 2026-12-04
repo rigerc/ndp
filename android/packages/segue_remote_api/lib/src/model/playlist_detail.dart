@@ -41,7 +41,7 @@ class PlaylistDetail {
   @JsonKey(name: r'smart', required: true, includeIfNull: false)
   final bool smart;
 
-  /// Its songs in order, as last synced.
+  /// Its songs in order, as last loaded.
   @JsonKey(name: r'songs', required: true, includeIfNull: false)
   final List<SongInfo> songs;
 
