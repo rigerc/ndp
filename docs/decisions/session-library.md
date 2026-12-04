@@ -163,8 +163,13 @@ Gaps and how the plan handles them:
 | Spec | Result | Why not |
 | --- | --- | --- |
 | OpenSubsonic `openapi/openapi.json` (87 paths) | bundles to a 443 KB document; generates a 19,586-line crate that compiles | auth is not generated (the `u`/`t`/`s`/`apiKey` query parameters are left to `ClientHooks`); a failed call is an HTTP 200 response enum variant, not `Err`; one `musicFolderId`; every path is emitted twice for GET and POST |
-| Navidrome `api/bundled/openapi.json` (10 `/api/v1` paths) | generates a 1,588-line crate that compiles | `bearerAuth` is ignored, so token handling is still hand-written; our v1 client is 439 lines and covers the four calls we make |
+| Navidrome `api/bundled/openapi.yaml` (the same 10 `/api/v1` paths; identical to `docs/api-1.json`) | generates a 1,588-line crate that compiles | `bearerAuth` is ignored, so token handling is still hand-written; the `servers: /api/v1` entry is ignored, so the base URL must carry the prefix; our v1 client is 439 lines and covers the four calls we make. The spec is also GPL-3.0 while Segue is MIT, and generated doc comments copy its text — a licensing question for shipped code. |
 | Navidrome native `/api` | no specification exists | nothing to generate from |
+
+None of the three is a shortcut for the catalog. Navidrome's v1 spec covers
+only server info, capabilities, grants and auth; it has no albums, songs or
+playlists. The native API has no spec at all, and the OpenSubsonic `/rest`
+spec is the one surface that can list a library.
 
 Two practical costs on top: the OpenSubsonic spec must be bundled first (it is
 split into relative `$ref` files), and `cargo-progenitor` needs a nightly
