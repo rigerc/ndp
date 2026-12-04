@@ -4904,6 +4904,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "md-5"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
+dependencies = [
+ "cfg-if",
+ "digest 0.11.3",
+]
+
+[[package]]
 name = "mdns-sd"
 version = "0.13.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5187,7 +5197,8 @@ name = "ndp-navidrome"
 version = "0.1.0"
 dependencies = [
  "bytes",
- "md-5",
+ "md-5 0.10.6",
+ "opensubsonic",
  "rand 0.9.5",
  "reqwest",
  "serde",
@@ -6005,7 +6016,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hkdf 0.12.4",
  "hmac 0.12.1",
- "md-5",
+ "md-5 0.10.6",
  "num",
  "num-bigint-dig",
  "pbkdf2",
@@ -6040,6 +6051,23 @@ name = "openssl-probe"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
+
+[[package]]
+name = "opensubsonic"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ee3a8a3cb8694dc5b292d7d2493b09f376529fa343fd380192a92d7a99e3b53"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "log",
+ "md-5 0.11.0",
+ "rand 0.10.4",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "url",
+]
 
 [[package]]
 name = "option-ext"

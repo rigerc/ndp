@@ -155,6 +155,26 @@ Gaps and how the plan handles them:
    `datemodified` stops matching; `dateadded`, mood, genre and composer still
    work. This is listed as a feature delta below.
 
+### Generating a client instead
+
+`cargo-progenitor` 0.17.0 (OpenAPI 3.0, reqwest 0.13) was tried on 4 December
+2026. It produces a compiling client, but not one that fits either API:
+
+| Spec | Result | Why not |
+| --- | --- | --- |
+| OpenSubsonic `openapi/openapi.json` (87 paths) | bundles to a 443 KB document; generates a 19,586-line crate that compiles | auth is not generated (the `u`/`t`/`s`/`apiKey` query parameters are left to `ClientHooks`); a failed call is an HTTP 200 response enum variant, not `Err`; one `musicFolderId`; every path is emitted twice for GET and POST |
+| Navidrome `api/bundled/openapi.json` (10 `/api/v1` paths) | generates a 1,588-line crate that compiles | `bearerAuth` is ignored, so token handling is still hand-written; our v1 client is 439 lines and covers the four calls we make |
+| Navidrome native `/api` | no specification exists | nothing to generate from |
+
+Two practical costs on top: the OpenSubsonic spec must be bundled first (it is
+split into relative `$ref` files), and `cargo-progenitor` needs a nightly
+rustfmt because its formatter settings use unstable options.
+
+Keep `opensubsonic` for `/rest` and the hand-written v1 and native clients. If
+a spec-driven client is ever wanted, generate it once as a vendored crate (not
+in `build.rs`), prune the POST paths, and add the auth and envelope-to-error
+wrapper that generation cannot supply.
+
 ## Target architecture
 
 ```
@@ -411,3 +431,85 @@ browses after the desktop finishes loading.
   genre/mood/composer are not visible to smart rules.
 - **Product change.** Launching without a server now shows Connect instead of a
   stale library. This is the intended behavior; the release notes must say so.
+
+## Spike results (R0)
+
+Run on 4 December 2026 against the Docker fixture, `opensubsonic` 0.7.1 with
+the crate's default `rustls` feature. The harness is
+`crates/navidrome/tests/opensubsonic.rs`, an `#[ignore]`d test that reads
+`NDP_NAVIDROME_URL`, `NDP_NAVIDROME_USER` and `NDP_NAVIDROME_PASSWORD` the same
+way `crates/core/tests/e2e.rs` does:
+
+```text
+DOCKER_CONTEXT=default tool/navidrome-fixture.sh up --version X > /tmp/fixture.env
+. /tmp/fixture.env
+cargo test -p ndp-navidrome --test opensubsonic -- --ignored --nocapture
+tool/navidrome-fixture.sh down
+```
+
+It passes on 0.65.0 and 0.64.2. The existing hand-written client is untouched;
+the crate is added beside it so R3 can swap it.
+
+### Methods exercised
+
+`Client::new(url, Auth::token(user, pass))` + `with_client_name("Segue")`,
+`ping`, `server_info`, `get_open_subsonic_extensions`, `get_scan_status`,
+`get_music_folders`, `get_album_list2(AlbumListType::AlphabeticalByName,
+&AlbumListOptions)`, `search3("", &Search3Options)`, `set_rating`, `scrobble`,
+`get_playlists(None)`, `get_cover_art(id, Some(300))`, `stream_url` and
+`stream`. `Auth::api_key("k").params()` is checked for `("apiKey", "k")` in a
+second, non-ignored unit test so it runs without Docker.
+
+### Fixture counts
+
+| Fact | 0.65.0 | 0.64.2 |
+| --- | --- | --- |
+| `server_info().server_version` | `0.65.0 (b2debbb3)` | `0.64.2 (10114574)` |
+| `server_type` / `open_subsonic` | `navidrome` / true | `navidrome` / true |
+| OpenSubsonic extensions | 8, including `apiKeyAuthentication` | 7, without `apiKeyAuthentication` |
+| Music folders | 2: `Music Library` (1), `Archive` (2) | same |
+| Albums per folder | 4 + 4 = 8 | same |
+| `search3("")` pages | one page of 40, then empty | same |
+| Songs, all joined to an album page | 40 | 40 |
+| Moods | 10 `Calm`, 5 `Upbeat` | same |
+| `playCount` / `userRating` on a fresh library | 0/40, 0/40 (`None`) | same |
+| After `setRating(4)` + `scrobble` | `playCount=1`, `userRating=4` | same |
+| `get_playlists(None)` | empty `Vec` | same |
+| `get_cover_art(.., Some(300))` | 69,228 bytes, not JSON | 69,228 bytes, not JSON |
+| `stream_url` + `stream` | non-empty, not JSON | same |
+
+Every song's `album_id` was present in the per-folder album map, so the loader
+can assign each song its `library_id` from its album without guessing.
+
+One correction to the expected shape: Navidrome omits `playCount` and
+`userRating` while they are zero, and both are `Option` in the crate. A fresh
+fixture therefore has `None` everywhere; after rating and scrobbling one song
+through the same client, `search3` returns `Some(1)` and `Some(4)` for it. The
+fields are carried, but the loader must treat `None` as zero.
+
+### TLS provider
+
+`cargo tree -i aws-lc-rs --locked` resolves `aws-lc-rs` 1.19.0 through
+`rustls` 0.23.48 → `hyper-rustls` → `reqwest` 0.13.5 → `opensubsonic` 0.7.1.
+`cargo tree -i ring --locked` shows `ring` 0.17.14 only under `rcgen` 0.14.10
+in `ndp-remote`. The crate's default `rustls` feature is `reqwest/rustls`, the
+same provider this workspace already uses, so no feature change is needed and
+`rustls-no-provider` is not used.
+
+### Gaps confirmed
+
+- **No native `/api`.** Unchanged: `native.rs` still has to keep
+  `/api/playlist` and its rules field.
+- **No `formPost`.** The crate only issues GET requests. Navidrome accepts
+  them, so the decision to drop `formPost` stands.
+- **One `musicFolderId` per request.** `get_album_list2` and `search3` take a
+  single `Option<String>`; there is no multi-folder parameter. Paging albums
+  per folder, as the plan does, avoids the fork Sonora carries.
+- **`ScanStatus` has no `lastScan`.** The type is only `scanning` and
+  `count`; `get_scan_status` returns `ScanStatus { scanning: false,
+  count: Some(40) }` after the fixture scan. No refresh gate is needed.
+- **`MusicFolder.id` is `i64`.** The loader has to stringify it for
+  `musicFolderId`, which takes `impl Into<String>`.
+- **0.64.2 does not advertise `apiKeyAuthentication`.** The extension appears
+  only on 0.65.0, so the R3 rule (use a key only when the server lists it)
+  already produces the right behavior on both versions.
