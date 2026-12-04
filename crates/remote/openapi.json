@@ -767,7 +767,7 @@
         "tags": [
           "library"
         ],
-        "summary": "Searches the desktop's local library copy. Works while the desktop is\noffline.",
+        "summary": "Searches the desktop's loaded library. Answers `libraryNotLoaded` (409)\nuntil the first load finishes.",
         "operationId": "search",
         "parameters": [
           {
@@ -4166,27 +4166,22 @@
         "oneOf": [
           {
             "type": "object",
-            "description": "A sync began.",
+            "description": "A load began.",
             "required": [
-              "mode",
               "type"
             ],
             "properties": {
-              "mode": {
-                "type": "string",
-                "description": "`full` or `incremental`."
-              },
               "type": {
                 "type": "string",
                 "enum": [
-                  "syncStarted"
+                  "loadStarted"
                 ]
               }
             }
           },
           {
             "type": "object",
-            "description": "A sync advanced.",
+            "description": "A load advanced.",
             "required": [
               "phase",
               "done",
@@ -4215,20 +4210,18 @@
               "type": {
                 "type": "string",
                 "enum": [
-                  "syncProgress"
+                  "loadProgress"
                 ]
               }
             }
           },
           {
             "type": "object",
-            "description": "A sync ended.",
+            "description": "A load ended.",
             "required": [
               "ok",
-              "mode",
               "songs",
               "albums",
-              "pruned",
               "type"
             ],
             "properties": {
@@ -4245,19 +4238,9 @@
                 ],
                 "description": "The error message when it failed."
               },
-              "mode": {
-                "type": "string",
-                "description": "The mode that ran."
-              },
               "ok": {
                 "type": "boolean",
                 "description": "Whether it succeeded."
-              },
-              "pruned": {
-                "type": "integer",
-                "format": "int64",
-                "description": "Songs marked missing.",
-                "minimum": 0
               },
               "songs": {
                 "type": "integer",
@@ -4268,7 +4251,7 @@
               "type": {
                 "type": "string",
                 "enum": [
-                  "syncFinished"
+                  "loadFinished"
                 ]
               }
             }
@@ -4375,10 +4358,9 @@
         "type": "object",
         "description": "The desktop's library state.",
         "required": [
-          "sync",
+          "load",
           "libraries",
-          "counts",
-          "outboxPending"
+          "counts"
         ],
         "properties": {
           "counts": {
@@ -4390,7 +4372,7 @@
               "string",
               "null"
             ],
-            "description": "The last sync error, when it failed."
+            "description": "The last load error, when it failed."
           },
           "filter": {
             "type": [
@@ -4403,13 +4385,6 @@
             },
             "description": "Library ids the desktop currently shows; `null` is all."
           },
-          "lastSynced": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "When the last sync finished (ISO-8601)."
-          },
           "libraries": {
             "type": "array",
             "items": {
@@ -4417,17 +4392,74 @@
             },
             "description": "Libraries on the server."
           },
-          "outboxPending": {
-            "type": "integer",
-            "format": "int32",
-            "description": "Loves, ratings and scrobbles waiting to reach the server.",
-            "minimum": 0
+          "load": {
+            "$ref": "#/components/schemas/LoadStatus",
+            "description": "Load progress."
           },
-          "sync": {
-            "$ref": "#/components/schemas/SyncStatus",
-            "description": "Sync progress."
+          "loadedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the last load finished (ISO-8601); `null` until the catalog is\nloaded. Library routes answer `libraryNotLoaded` while it is `null`."
           }
         }
+      },
+      "LoadStatus": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "No load is running.",
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "idle"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A load is running.",
+            "required": [
+              "phase",
+              "done",
+              "status"
+            ],
+            "properties": {
+              "done": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Items done in this phase.",
+                "minimum": 0
+              },
+              "phase": {
+                "type": "string",
+                "description": "Phase name: `libraries`, `artists`, `albums`, `songs`, `playlists`,\n`totals`."
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "loading"
+                ]
+              },
+              "total": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "Items expected, when known.",
+                "minimum": 0
+              }
+            }
+          }
+        ],
+        "description": "Where a library load is. Tagged by `status`. Open enum."
       },
       "LoveRequest": {
         "type": "object",
@@ -4836,7 +4868,7 @@
             "items": {
               "$ref": "#/components/schemas/SongInfo"
             },
-            "description": "Its songs in order, as last synced."
+            "description": "Its songs in order, as last loaded."
           }
         }
       },
@@ -6015,67 +6047,6 @@
           "artist",
           "restored"
         ]
-      },
-      "SyncStatus": {
-        "oneOf": [
-          {
-            "type": "object",
-            "description": "No sync is running.",
-            "required": [
-              "status"
-            ],
-            "properties": {
-              "status": {
-                "type": "string",
-                "enum": [
-                  "idle"
-                ]
-              }
-            }
-          },
-          {
-            "type": "object",
-            "description": "A sync is running.",
-            "required": [
-              "phase",
-              "done",
-              "mode",
-              "status"
-            ],
-            "properties": {
-              "done": {
-                "type": "integer",
-                "format": "int64",
-                "description": "Items done in this phase.",
-                "minimum": 0
-              },
-              "mode": {
-                "type": "string",
-                "description": "`full` or `incremental`."
-              },
-              "phase": {
-                "type": "string",
-                "description": "Phase name: `libraries`, `albums`, `songs`, `prune`, `playlists`."
-              },
-              "status": {
-                "type": "string",
-                "enum": [
-                  "syncing"
-                ]
-              },
-              "total": {
-                "type": [
-                  "integer",
-                  "null"
-                ],
-                "format": "int64",
-                "description": "Items expected, when known.",
-                "minimum": 0
-              }
-            }
-          }
-        ],
-        "description": "Where a library sync is. Tagged by `status`. Open enum."
       },
       "UpdateSmartPlaylist": {
         "type": "object",

@@ -22,15 +22,11 @@ pub const RING_CAPACITY: usize = 512;
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum LibraryEvent {
-    /// A sync began.
+    /// A load began.
+    LoadStarted,
+    /// A load advanced. Rate-limited to a few per second.
     #[serde(rename_all = "camelCase")]
-    SyncStarted {
-        /// `full` or `incremental`.
-        mode: String,
-    },
-    /// A sync advanced. Rate-limited to a few per second.
-    #[serde(rename_all = "camelCase")]
-    SyncProgress {
+    LoadProgress {
         /// Current phase.
         phase: String,
         /// Items done in this phase.
@@ -38,19 +34,15 @@ pub enum LibraryEvent {
         /// Items expected, when known.
         total: Option<u64>,
     },
-    /// A sync ended.
+    /// A load ended.
     #[serde(rename_all = "camelCase")]
-    SyncFinished {
+    LoadFinished {
         /// Whether it succeeded.
         ok: bool,
-        /// The mode that actually ran.
-        mode: String,
         /// Songs written.
         songs: u64,
         /// Albums written.
         albums: u64,
-        /// Songs marked missing.
-        pruned: u64,
         /// The error message when it failed.
         error: Option<String>,
     },

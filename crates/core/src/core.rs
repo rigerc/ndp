@@ -256,6 +256,15 @@ impl CoreHandle {
         self.inner.ctx.library_filter()
     }
 
+    /// Records when the session library was loaded. Embedders and tests that
+    /// fill the library without a server load call this so the published slice
+    /// (and the phone remote) know the catalog is usable.
+    pub fn set_loaded_at(&self, at: Option<String>) {
+        let ctx = self.inner.ctx.clone();
+        ctx.set_loaded_at(at);
+        ctx.refresh_library_state();
+    }
+
     /// Cover art on demand.
     pub fn artwork(&self) -> Artwork {
         self.inner.artwork.clone()
@@ -520,13 +529,13 @@ async fn song(ctx: &Arc<Ctx>, cmd: SongCommand) -> Result<Reply> {
 
 async fn library(ctx: &Arc<Ctx>, cmd: LibraryCommand) -> Result<Reply> {
     match cmd {
-        LibraryCommand::SyncNow { kind } => {
+        LibraryCommand::Refresh => {
             ctx.require_session()?;
             let task = ctx.clone();
             let runner = task.clone();
             task.rt.spawn(async move {
-                // Failures are reported through SyncFinished and the slice.
-                let _ = crate::load::session(&runner, kind).await;
+                // Failures are reported through LoadFinished and the slice.
+                let _ = crate::load::session(&runner).await;
             });
             Ok(Reply::Ack)
         }
@@ -836,7 +845,7 @@ fn remote(ctx: &Arc<Ctx>, cmd: RemoteCommand) -> Result<Reply> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::{NewDevice, QueueSource, SyncKind};
+    use crate::command::{NewDevice, QueueSource};
     use crate::events::Event;
     use crate::secrets::{MemorySecretStore, account_key};
     use crate::settings::{AccountRecord, SETTINGS_FILE};
@@ -1098,9 +1107,7 @@ mod tests {
         }
         // Commands that need a server say so.
         assert!(matches!(
-            core.send_blocking(LibraryCommand::SyncNow {
-                kind: SyncKind::Full
-            }),
+            core.send_blocking(LibraryCommand::Refresh),
             Err(CoreError::NotConnected)
         ));
         assert!(matches!(

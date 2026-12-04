@@ -112,6 +112,16 @@ impl ApiError {
         )
     }
 
+    /// 409: the desktop has not finished loading its library yet.
+    pub fn library_not_loaded() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            "libraryNotLoaded",
+            "Library not loaded",
+            "the desktop has not finished loading its library; retry once the load completes",
+        )
+    }
+
     /// 404.
     pub fn not_found(detail: impl Into<String>) -> Self {
         Self::new(StatusCode::NOT_FOUND, "notFound", "Not found", detail)

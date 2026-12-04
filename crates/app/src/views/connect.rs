@@ -139,7 +139,7 @@ impl Render for ConnectView {
                                 div()
                                     .text_size(px(font_size::BODY))
                                     .text_color(t.muted)
-                                    .child("Sign in to sync your library. Your password stays in the system keychain."),
+                                    .child("Sign in to load your library. Your password stays in the system keychain."),
                             )
                             .child(field("Server address", &self.url))
                             .child(field("User name", &self.user))

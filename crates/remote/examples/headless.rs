@@ -11,7 +11,7 @@
 //! Options: `--port <n>` (default 0, any free port), `--data <dir>` (default
 //! a temporary directory removed on exit), `--name <text>`. With
 //! `NDP_NAVIDROME_URL`, `NDP_NAVIDROME_USER` and `NDP_NAVIDROME_PASSWORD` set
-//! (see `tool/navidrome-fixture.sh`), it connects and syncs first. It prints
+//! (see `tool/navidrome-fixture.sh`), it connects and loads the library first. It prints
 //! a `ready` line and a fresh `pairing` line (and another each time the code
 //! is replaced), then runs until Ctrl+C.
 
@@ -23,7 +23,6 @@ use std::time::Duration;
 use ndp_audio::{NullOutputConfig, OutputSelection};
 use ndp_core::{
     AccountCommand, Core, CoreConfig, Event, LibraryCommand, LibraryEvent, MemorySecretStore,
-    SyncKind,
 };
 use ndp_remote::{PairingCode, RemoteConfig, RemoteServer};
 use serde_json::json;
@@ -77,21 +76,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             password,
             api_key: None,
         })?;
-        // A first connect starts a full sync by itself; ask again if none runs.
-        let _ = core.send_blocking(LibraryCommand::SyncNow {
-            kind: SyncKind::Full,
-        });
+        // A first connect starts a load by itself; ask again if none runs.
+        let _ = core.send_blocking(LibraryCommand::Refresh);
         let deadline = std::time::Instant::now() + Duration::from_secs(180);
         while std::time::Instant::now() < deadline {
             match events.try_recv() {
                 Ok(ev) => {
-                    if let Event::Library(LibraryEvent::SyncFinished {
+                    if let Event::Library(LibraryEvent::LoadFinished {
                         ok, songs, albums, ..
                     }) = ev.event
                     {
                         println!(
                             "{}",
-                            json!({"event": "synced", "ok": ok, "songs": songs, "albums": albums})
+                            json!({"event": "loaded", "ok": ok, "songs": songs, "albums": albums})
                         );
                         break;
                     }

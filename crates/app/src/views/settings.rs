@@ -166,7 +166,7 @@ impl SettingsView {
         self.services.overlay.update(cx, |overlay, cx| {
             overlay.confirm(
                 "Sign out",
-                "Sign out of this server? Your synced library stays on this computer.",
+                "Sign out of this server? The loaded library is cleared from this computer.",
                 "Sign out",
                 move |_| services.core.dispatch(AccountCommand::SignOut),
                 cx,

@@ -16,7 +16,7 @@ use ndp_audio::{NullOutputConfig, OutputSelection};
 use ndp_core::{
     AccountCommand, AccountState, Core, CoreConfig, CoreHandle, Event, LibraryCommand,
     LibraryEvent, MemorySecretStore, PlayStatus, PlayerCommand, PlaylistCommand, QueueCommand,
-    QueuePatch, QueueSource, Reply, SongCommand, SyncKind,
+    QueuePatch, QueueSource, Reply, SongCommand,
 };
 use ndp_library::{LibraryFilter, SearchKind};
 use ndp_navidrome::{Credentials, Server};
@@ -129,19 +129,19 @@ async fn fixture_end_to_end() {
         info.server_name, info.server_version
     );
 
-    let finished = wait_for(&mut events, "sync", 120, |e| match e {
-        Event::Library(LibraryEvent::SyncFinished {
+    let finished = wait_for(&mut events, "load", 120, |e| match e {
+        Event::Library(LibraryEvent::LoadFinished {
             ok, error, songs, ..
         }) => Some((*ok, error.clone(), *songs)),
         _ => None,
     })
     .await;
-    assert!(finished.0, "sync failed: {:?}", finished.1);
+    assert!(finished.0, "load failed: {:?}", finished.1);
     let lib = core.watchers().library.borrow().clone();
-    println!("synced: {:?} libraries={:?}", lib.counts, lib.libraries);
+    println!("loaded: {:?} libraries={:?}", lib.counts, lib.libraries);
     assert!(lib.counts.songs >= 30, "songs: {}", lib.counts.songs);
     assert_eq!(lib.libraries.len(), 2, "both libraries");
-    assert!(lib.last_synced.is_some());
+    assert!(lib.loaded_at.is_some());
 
     // Tags beyond genre reach `song_tags`, so local rules on them match.
     let calm = ndp_smart::Criteria::from_json(r#"{"all":[{"is":{"mood":"Calm"}}]}"#).unwrap();
@@ -153,19 +153,14 @@ async fn fixture_end_to_end() {
     let upbeat = ndp_smart::Criteria::from_json(r#"{"all":[{"is":{"mood":"Upbeat"}}]}"#).unwrap();
     assert_eq!(core.smart_preview(&upbeat, 50).unwrap().count, 5);
 
-    // An incremental sync right after has nothing to do and works.
-    core.send(LibraryCommand::SyncNow {
-        kind: SyncKind::Incremental,
-    })
-    .await
-    .unwrap();
-    let inc = wait_for(&mut events, "incremental sync", 60, |e| match e {
-        Event::Library(LibraryEvent::SyncFinished { ok, mode, .. }) => Some((*ok, mode.clone())),
+    // A refresh right after reloads the same set and works.
+    core.send(LibraryCommand::Refresh).await.unwrap();
+    let refreshed = wait_for(&mut events, "refresh", 60, |e| match e {
+        Event::Library(LibraryEvent::LoadFinished { ok, .. }) => Some(*ok),
         _ => None,
     })
     .await;
-    assert!(inc.0);
-    assert_eq!(inc.1, "incremental");
+    assert!(refreshed);
 
     // --- search -----------------------------------------------------------
     let found = core
@@ -507,8 +502,8 @@ async fn fixture_end_to_end() {
         })
         .await
         .unwrap();
-    wait_for(&mut events2, "second sync", 120, |e| match e {
-        Event::Library(LibraryEvent::SyncFinished { ok: true, .. }) => Some(()),
+    wait_for(&mut events2, "second load", 120, |e| match e {
+        Event::Library(LibraryEvent::LoadFinished { ok: true, .. }) => Some(()),
         _ => None,
     })
     .await;

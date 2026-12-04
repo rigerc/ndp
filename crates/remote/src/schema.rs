@@ -12,7 +12,7 @@
 //! values. Clients must treat an unknown value as "something I do not
 //! understand" and ignore it (or show a neutral fallback) instead of failing.
 //! This covers `repeat`, `status`, `kind`, event `type`, queue patch `op`,
-//! sync `status`, problem `type` and scope names.
+//! load `status`, problem `type` and scope names.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -468,23 +468,22 @@ pub struct CountsInfo {
     pub playlists: i64,
 }
 
-/// Where a library sync is. Tagged by `status`. Open enum.
+/// Where a library load is. Tagged by `status`. Open enum.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "status", rename_all = "camelCase")]
-pub enum SyncStatus {
-    /// No sync is running.
+pub enum LoadStatus {
+    /// No load is running.
     Idle,
-    /// A sync is running.
+    /// A load is running.
     #[serde(rename_all = "camelCase")]
-    Syncing {
-        /// Phase name: `libraries`, `albums`, `songs`, `prune`, `playlists`.
+    Loading {
+        /// Phase name: `libraries`, `artists`, `albums`, `songs`, `playlists`,
+        /// `totals`.
         phase: String,
         /// Items done in this phase.
         done: u64,
         /// Items expected, when known.
         total: Option<u64>,
-        /// `full` or `incremental`.
-        mode: String,
     },
 }
 
@@ -492,11 +491,12 @@ pub enum SyncStatus {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryState {
-    /// Sync progress.
-    pub sync: SyncStatus,
-    /// When the last sync finished (ISO-8601).
-    pub last_synced: Option<String>,
-    /// The last sync error, when it failed.
+    /// Load progress.
+    pub load: LoadStatus,
+    /// When the last load finished (ISO-8601); `null` until the catalog is
+    /// loaded. Library routes answer `libraryNotLoaded` while it is `null`.
+    pub loaded_at: Option<String>,
+    /// The last load error, when it failed.
     pub error: Option<String>,
     /// Libraries on the server.
     pub libraries: Vec<LibraryInfo>,
@@ -504,8 +504,6 @@ pub struct LibraryState {
     pub filter: Option<Vec<i64>>,
     /// Row counts.
     pub counts: CountsInfo,
-    /// Loves, ratings and scrobbles waiting to reach the server.
-    pub outbox_pending: u32,
 }
 
 /// Everything at one sequence number: the body of `GET /state` and the
@@ -590,15 +588,11 @@ pub struct QueueChange {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum LibraryEvent {
-    /// A sync began.
+    /// A load began.
+    LoadStarted,
+    /// A load advanced.
     #[serde(rename_all = "camelCase")]
-    SyncStarted {
-        /// `full` or `incremental`.
-        mode: String,
-    },
-    /// A sync advanced.
-    #[serde(rename_all = "camelCase")]
-    SyncProgress {
+    LoadProgress {
         /// Current phase.
         phase: String,
         /// Items done in this phase.
@@ -606,19 +600,15 @@ pub enum LibraryEvent {
         /// Items expected, when known.
         total: Option<u64>,
     },
-    /// A sync ended.
+    /// A load ended.
     #[serde(rename_all = "camelCase")]
-    SyncFinished {
+    LoadFinished {
         /// Whether it succeeded.
         ok: bool,
-        /// The mode that ran.
-        mode: String,
         /// Songs written.
         songs: u64,
         /// Albums written.
         albums: u64,
-        /// Songs marked missing.
-        pruned: u64,
         /// The error message when it failed.
         error: Option<String>,
     },
@@ -953,7 +943,7 @@ pub struct PlaylistList {
 pub struct PlaylistDetail {
     /// The playlist.
     pub playlist: PlaylistInfo,
-    /// Its songs in order, as last synced.
+    /// Its songs in order, as last loaded.
     pub songs: Vec<SongInfo>,
     /// Whether this is a smart playlist. `false` when the desktop cannot tell
     /// (see `features.smartPlaylistsReadOnly`).

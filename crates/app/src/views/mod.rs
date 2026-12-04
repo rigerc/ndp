@@ -18,7 +18,7 @@ use ndp_library::{LibraryFilter, PlaylistRow};
 use crate::bridge::{CoreModel, Services};
 use crate::nav::Route;
 
-/// What a data view loaded its rows for. When the key changes (a sync finished, a song
+/// What a data view loaded its rows for. When the key changes (a load finished, a song
 /// changed or the library filter moved) the view queries again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataKey {

@@ -201,8 +201,6 @@ impl Ctx {
         let libraries = self.library.libraries().unwrap_or_default();
         let counts = self.library.counts(&filter).unwrap_or_default();
         let last = self.loaded_at();
-        // Writes go straight to the server; the wire field stays until R4.
-        let pending = 0;
         let filter_ids = filter.library_ids;
         self.hub.update_library(|s| {
             s.libraries = libraries
@@ -218,9 +216,8 @@ impl Ctx {
                 artists: counts.artists,
                 playlists: counts.playlists,
             };
-            s.last_synced = last;
+            s.loaded_at = last;
             s.filter = filter_ids;
-            s.outbox_pending = pending;
         });
     }
 }

@@ -5,7 +5,7 @@ use gpui_kit::{
     AnyElement, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
     Render, StatefulInteractiveElement, Styled, Subscription, Window, deferred, div, img, px,
 };
-use ndp_core::{AccountState, LibraryCommand, PlayerCommand, SyncStatus};
+use ndp_core::{AccountState, LibraryCommand, LoadStatus, PlayerCommand};
 use ndp_library::PlaylistRow;
 use ndp_ui::assets::LOGO_HORIZONTAL;
 use ndp_ui::components::{CapsLabel, Icon, IconButton, Kbd, SideLink, StatusDot};
@@ -30,23 +30,39 @@ use crate::views::settings::SettingsView;
 use crate::views::songs::SongsView;
 use crate::views::{DataKey, new_smart_playlist, open_playlist};
 
-/// The label under the sidebar: sync progress or connection state.
-pub fn sync_label(account: &AccountState, sync: &SyncStatus) -> (String, bool) {
-    match (account, sync) {
+/// The label under the sidebar: load progress or connection state.
+pub fn load_label(
+    account: &AccountState,
+    load: &LoadStatus,
+    loaded_at: Option<&str>,
+) -> (String, bool) {
+    match (account, load) {
         (AccountState::Offline { .. }, _) => ("Offline".to_owned(), false),
         (AccountState::Connecting { .. }, _) => ("Connecting…".to_owned(), false),
         (AccountState::Disconnected | AccountState::Error { .. }, _) => {
             ("Not signed in".to_owned(), false)
         }
-        (_, SyncStatus::Syncing { done, total, .. }) => (
+        (_, LoadStatus::Loading { done, total, .. }) => (
             match total {
-                Some(total) => format!("Syncing… {done} of {total}"),
-                None => format!("Syncing… {done}"),
+                Some(total) => format!("Loading… {done} of {total}"),
+                None => format!("Loading… {done}"),
             },
             true,
         ),
-        _ => ("Navidrome synced".to_owned(), true),
+        (_, LoadStatus::Idle) => match loaded_at.and_then(loaded_time) {
+            Some(time) => (format!("Loaded {time}"), true),
+            None => ("Not loaded".to_owned(), true),
+        },
     }
+}
+
+/// `14:32` from an ISO-8601 UTC timestamp, when it carries a time.
+fn loaded_time(loaded_at: &str) -> Option<&str> {
+    let time = loaded_at.get(11..16)?;
+    time.as_bytes()
+        .get(2)
+        .is_some_and(|b| *b == b':')
+        .then_some(time)
 }
 
 /// The text of the library picker: "All libraries" or the chosen library's name.
@@ -229,11 +245,15 @@ impl Shell {
 
     fn sidebar(&self, route: Route, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = cx.tokens();
-        let (account, sync) = {
+        let (account, load, loaded_at) = {
             let model = self.services.model.read(cx);
-            (model.account.clone(), model.library.sync.clone())
+            (
+                model.account.clone(),
+                model.library.load.clone(),
+                model.library.loaded_at.clone(),
+            )
         };
-        let (status, online) = sync_label(&account, &sync);
+        let (status, online) = load_label(&account, &load, loaded_at.as_deref());
         let nav = self.services.nav.clone();
         let link = |id: &'static str, icon: &'static str, label: &'static str, target: Route| {
             let nav = nav.clone();
@@ -580,13 +600,7 @@ impl Render for Shell {
         let t = cx.tokens();
         let route = self.services.nav.read(cx).route();
         let signed_out = self.needs_sign_in(cx);
-        let (offline, error) = {
-            let model = self.services.model.read(cx);
-            (
-                matches!(*model.account, AccountState::Offline { .. }),
-                model.error.clone(),
-            )
-        };
+        let error = self.services.model.read(cx).error.clone();
 
         let root = div()
             .id("shell")
@@ -634,24 +648,6 @@ impl Render for Shell {
                     .flex_1()
                     .min_w_0()
                     .child(top_bar)
-                    .children(offline.then(|| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .flex_none()
-                            .px(px(26.0))
-                            .py(px(6.0))
-                            .bg(t.surface)
-                            .border_b_1()
-                            .border_color(t.line)
-                            .text_size(px(font_size::CAPTION))
-                            .text_color(t.muted)
-                            .child(StatusDot::new(false))
-                            .child(
-                                "Offline. Showing your synced library; playback needs the server.",
-                            )
-                    }))
                     .child(
                         div()
                             .flex()
@@ -707,7 +703,7 @@ mod tests {
     use ndp_core::LibraryInfo;
 
     #[test]
-    fn sync_label_follows_account_and_sync() {
+    fn load_label_follows_account_and_load() {
         let connected = AccountState::Connected(ndp_core::ConnectedInfo {
             url: "u".into(),
             server_name: "Navidrome".into(),
@@ -716,18 +712,30 @@ mod tests {
             capabilities: Default::default(),
         });
         assert_eq!(
-            sync_label(&connected, &SyncStatus::Idle),
-            ("Navidrome synced".into(), true)
+            load_label(&connected, &LoadStatus::Idle, Some("2026-12-05T14:32:07Z")),
+            ("Loaded 14:32".into(), true)
         );
-        let syncing = SyncStatus::Syncing {
+        assert_eq!(
+            load_label(&connected, &LoadStatus::Idle, None),
+            ("Not loaded".into(), true)
+        );
+        let loading = LoadStatus::Loading {
             phase: "songs".into(),
             done: 40,
             total: Some(120),
-            mode: "full".into(),
         };
         assert_eq!(
-            sync_label(&connected, &syncing),
-            ("Syncing… 40 of 120".into(), true)
+            load_label(&connected, &loading, None),
+            ("Loading… 40 of 120".into(), true)
+        );
+        let progress = LoadStatus::Loading {
+            phase: "songs".into(),
+            done: 7,
+            total: None,
+        };
+        assert_eq!(
+            load_label(&connected, &progress, None),
+            ("Loading… 7".into(), true)
         );
         let offline = AccountState::Offline {
             url: "u".into(),
@@ -735,7 +743,7 @@ mod tests {
             message: "down".into(),
         };
         assert_eq!(
-            sync_label(&offline, &SyncStatus::Idle),
+            load_label(&offline, &LoadStatus::Idle, Some("2026-12-05T14:32:07Z")),
             ("Offline".into(), false)
         );
     }

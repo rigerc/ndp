@@ -30,11 +30,10 @@ use ndp_navidrome::opensubsonic::{
     AlbumListOptions, AlbumListType, Client, Error as RestError, Search3Options, SubsonicErrorCode,
 };
 
-use crate::command::SyncKind;
 use crate::ctx::Ctx;
 use crate::error::{CoreError, Result};
 use crate::events::LibraryEvent;
-use crate::state::SyncStatus;
+use crate::state::LoadStatus;
 
 /// Albums and songs requested per page.
 const PAGE_SIZE: u32 = 500;
@@ -497,59 +496,36 @@ fn check_cancel(cancel: Option<&AtomicBool>) -> Result<(), LoadError> {
 
 // ---- orchestration -------------------------------------------------------
 
-/// The mode label a load reports. `SyncKind` survives the wire rename in R4.
-pub(crate) fn kind_label(kind: SyncKind) -> &'static str {
-    match kind {
-        SyncKind::Full => "full",
-        SyncKind::Incremental => "incremental",
-    }
-}
-
-/// What a first connect should report: full until something was loaded.
-pub(crate) fn default_kind(ctx: &Ctx) -> SyncKind {
-    match ctx.loaded_at() {
-        Some(_) => SyncKind::Incremental,
-        None => SyncKind::Full,
-    }
-}
-
 /// Runs one session load for the connected server and publishes its progress.
 ///
 /// Returns at once when a load is already running or one was cancelled. On
 /// success it records the load time and announces the finished library; on
-/// failure the previous rows stay and the error goes into [`SyncStatus`]'s
-/// slice.
-pub(crate) async fn session(ctx: &Arc<Ctx>, kind: SyncKind) -> Result<()> {
+/// failure the previous rows stay and the error goes into the
+/// [`LoadStatus`](crate::state::LoadStatus) slice.
+pub(crate) async fn session(ctx: &Arc<Ctx>) -> Result<()> {
     let session = ctx.require_session()?;
     if ctx.load_cancel.load(Ordering::Acquire) {
         return Ok(());
     }
     let source = RestSource::with_native(session.server.rest().clone(), session.server.native());
-    run_with_source(ctx, kind, &source).await
+    run_with_source(ctx, &source).await
 }
 
 /// Like [`session`], with an injected source (the loader tests use this).
-pub(crate) async fn run_with_source<S: Source>(
-    ctx: &Arc<Ctx>,
-    kind: SyncKind,
-    source: &S,
-) -> Result<()> {
+pub(crate) async fn run_with_source<S: Source>(ctx: &Arc<Ctx>, source: &S) -> Result<()> {
     let Ok(_guard) = ctx.load_lock.try_lock() else {
         return Ok(());
     };
     if ctx.load_cancel.load(Ordering::Acquire) || ctx.shutting_down.load(Ordering::Acquire) {
         return Ok(());
     }
-    let mode = kind_label(kind);
-    ctx.hub
-        .emit_library(LibraryEvent::SyncStarted { mode: mode.into() });
+    ctx.hub.emit_library(LibraryEvent::LoadStarted);
     ctx.hub.update_library(|s| {
         s.error = None;
-        s.sync = SyncStatus::Syncing {
+        s.load = LoadStatus::Loading {
             phase: "libraries".into(),
             done: 0,
             total: None,
-            mode: mode.into(),
         };
     });
 
@@ -562,11 +538,10 @@ pub(crate) async fn run_with_source<S: Source>(
     let progress = |p: LoadProgress| {
         let name = phase_name(p.phase);
         ctx.hub.update_library(|s| {
-            s.sync = SyncStatus::Syncing {
+            s.load = LoadStatus::Loading {
                 phase: name.into(),
                 done: p.done,
                 total: p.total,
-                mode: mode.into(),
             };
         });
         let mut throttle = throttle.lock().unwrap_or_else(PoisonError::into_inner);
@@ -577,7 +552,7 @@ pub(crate) async fn run_with_source<S: Source>(
         throttle.0 = Instant::now();
         throttle.1 = Some(p.phase);
         drop(throttle);
-        ctx.hub.emit_library(LibraryEvent::SyncProgress {
+        ctx.hub.emit_library(LibraryEvent::LoadProgress {
             phase: name.into(),
             done: p.done,
             total: p.total,
@@ -592,37 +567,33 @@ pub(crate) async fn run_with_source<S: Source>(
             }
             ctx.refresh_library_state();
             ctx.hub.update_library(|s| {
-                s.sync = SyncStatus::Idle;
+                s.load = LoadStatus::Idle;
                 s.error = None;
             });
-            ctx.hub.emit_library(LibraryEvent::SyncFinished {
+            ctx.hub.emit_library(LibraryEvent::LoadFinished {
                 ok: true,
-                mode: mode.into(),
                 songs: report.songs as u64,
                 albums: report.albums as u64,
-                pruned: 0,
                 error: None,
             });
             ctx.hub.emit_library(LibraryEvent::PlaylistsChanged);
             Ok(())
         }
         Err(LoadError::Cancelled) => {
-            ctx.hub.update_library(|s| s.sync = SyncStatus::Idle);
+            ctx.hub.update_library(|s| s.load = LoadStatus::Idle);
             Ok(())
         }
         Err(error) => {
             let message = error.to_string();
             ctx.refresh_library_state();
             ctx.hub.update_library(|s| {
-                s.sync = SyncStatus::Idle;
+                s.load = LoadStatus::Idle;
                 s.error = Some(message.clone());
             });
-            ctx.hub.emit_library(LibraryEvent::SyncFinished {
+            ctx.hub.emit_library(LibraryEvent::LoadFinished {
                 ok: false,
-                mode: mode.into(),
                 songs: 0,
                 albums: 0,
-                pruned: 0,
                 error: Some(message),
             });
             Err(error.into())
@@ -1448,35 +1419,32 @@ mod tests {
         let mut h = Harness::new(false);
         let source = sample_source();
 
-        run_with_source(&h.ctx, SyncKind::Full, &source)
-            .await
-            .expect("load");
+        run_with_source(&h.ctx, &source).await.expect("load");
 
         let state = h.ctx.hub.library();
         assert_eq!(state.counts.songs, 5);
         assert_eq!(state.counts.albums, 3);
         assert_eq!(state.counts.artists, 2);
         assert_eq!(state.counts.playlists, 1);
-        assert!(state.last_synced.is_some(), "load time recorded");
+        assert!(state.loaded_at.is_some(), "load time recorded");
         assert!(state.error.is_none());
-        assert!(matches!(state.sync, SyncStatus::Idle));
-        assert_eq!(h.ctx.loaded_at(), state.last_synced);
+        assert!(matches!(state.load, LoadStatus::Idle));
+        assert_eq!(h.ctx.loaded_at(), state.loaded_at);
 
         let events: Vec<Event> = h.drain();
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::Library(LibraryEvent::LoadStarted)))
+        );
         assert!(events.iter().any(|event| matches!(
             event,
-            Event::Library(LibraryEvent::SyncStarted { mode }) if mode == "full"
-        )));
-        assert!(events.iter().any(|event| matches!(
-            event,
-            Event::Library(LibraryEvent::SyncFinished {
+            Event::Library(LibraryEvent::LoadFinished {
                 ok: true,
-                mode,
                 songs: 5,
                 albums: 3,
-                pruned: 0,
                 ..
-            }) if mode == "full"
+            })
         )));
         assert!(
             events
@@ -1497,15 +1465,15 @@ mod tests {
             }
         }
 
-        let error = run_with_source(&h.ctx, SyncKind::Incremental, &source)
+        let error = run_with_source(&h.ctx, &source)
             .await
             .expect_err("failed load");
 
         assert_eq!(error.kind(), crate::ErrorKind::Network);
         let state = h.ctx.hub.library();
         assert!(state.error.is_some(), "error in the slice");
-        assert!(state.last_synced.is_none(), "no load time on failure");
-        assert!(matches!(state.sync, SyncStatus::Idle));
+        assert!(state.loaded_at.is_none(), "no load time on failure");
+        assert!(matches!(state.load, LoadStatus::Idle));
         assert_eq!(
             h.ctx.library.song("old").unwrap().map(|song| song.id),
             Some("old".into()),
@@ -1515,11 +1483,7 @@ mod tests {
         let events: Vec<Event> = h.drain();
         assert!(events.iter().any(|event| matches!(
             event,
-            Event::Library(LibraryEvent::SyncFinished {
-                ok: false,
-                mode,
-                ..
-            }) if mode == "incremental"
+            Event::Library(LibraryEvent::LoadFinished { ok: false, .. })
         )));
     }
 
@@ -1529,9 +1493,7 @@ mod tests {
         let source = sample_source();
         let _guard = h.ctx.load_lock.try_lock().expect("free");
 
-        run_with_source(&h.ctx, SyncKind::Full, &source)
-            .await
-            .expect("no-op");
+        run_with_source(&h.ctx, &source).await.expect("no-op");
 
         assert!(h.ctx.loaded_at().is_none());
         assert_eq!(

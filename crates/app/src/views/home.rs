@@ -287,8 +287,10 @@ impl Render for HomeView {
                                 ),
                             )
                             .child(if data.recent.is_empty() {
-                                EmptyNote::new("No albums yet. They appear after the first sync.")
-                                    .into_any_element()
+                                EmptyNote::new(
+                                    "No albums yet. They appear after the library loads.",
+                                )
+                                .into_any_element()
                             } else {
                                 div()
                                     .grid()

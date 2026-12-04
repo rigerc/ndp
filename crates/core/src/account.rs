@@ -220,8 +220,7 @@ async fn post_connect(ctx: &Arc<Ctx>, epoch: u64) {
     if ctx.account_epoch.load(Ordering::Acquire) != epoch {
         return;
     }
-    let kind = crate::load::default_kind(ctx);
-    if let Err(error) = crate::load::session(ctx, kind).await {
+    if let Err(error) = crate::load::session(ctx).await {
         ctx.hub.emit_error(error);
     }
 }

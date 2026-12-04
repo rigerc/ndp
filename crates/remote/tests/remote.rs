@@ -434,6 +434,43 @@ async fn errors_are_problem_json_with_core_statuses() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn library_routes_report_an_unloaded_catalog() {
+    let fx = Fixture::unloaded();
+    let run = Running::start(&fx);
+    let token = fx.add_device("Pixel", &["control", "library:read"]).await;
+    for path in [
+        "/library/albums",
+        "/library/albums/al1",
+        "/library/artists",
+        "/library/artists/ar1",
+        "/library/search?q=a",
+        "/playlists",
+        "/playlists/p1",
+    ] {
+        let res = run.get(&token, path).await;
+        assert_eq!(res.status(), StatusCode::CONFLICT, "{path}");
+        assert_eq!(
+            res.headers()["content-type"],
+            "application/problem+json",
+            "{path}"
+        );
+        let problem: Value = res.json().await.unwrap();
+        assert_eq!(problem["status"], 409, "{path}");
+        assert_eq!(
+            problem["type"], "urn:segue:problem:libraryNotLoaded",
+            "{path}"
+        );
+    }
+
+    // The state still answers, so the phone can show the load.
+    let res = run.get(&token, "/state").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body: Value = res.json().await.unwrap();
+    assert!(body["library"]["loadedAt"].is_null());
+    assert_eq!(body["library"]["load"]["status"], "idle");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn player_controls_are_reflected_in_state() {
     let fx = Fixture::new();
     let run = Running::start(&fx);

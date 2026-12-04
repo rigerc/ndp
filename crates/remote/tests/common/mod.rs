@@ -38,7 +38,17 @@ impl Fixture {
         })
         .expect("core starts");
         seed(&core);
+        // The fixture seeds rows directly; tell core the catalog is loaded so
+        // the library routes serve it.
+        core.set_loaded_at(Some("2026-01-01T00:00:00Z".into()));
         Self { core, dir }
+    }
+
+    /// A core with the same rows but no finished load, as before the first one.
+    pub fn unloaded() -> Self {
+        let fixture = Self::new();
+        fixture.core.set_loaded_at(None);
+        fixture
     }
 
     pub fn remote_config(&self) -> RemoteConfig {

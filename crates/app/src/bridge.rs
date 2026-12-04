@@ -194,7 +194,7 @@ fn follow_events(
         loop {
             let change = match rx.recv().await {
                 Ok(seq_event) => match seq_event.event {
-                    Event::Library(LibraryEvent::SyncProgress { .. }) => Change::None,
+                    Event::Library(LibraryEvent::LoadProgress { .. }) => Change::None,
                     Event::Library(_) => Change::Library,
                     Event::Error(error) => Change::Error(error.to_string()),
                     _ => Change::None,

@@ -59,7 +59,6 @@ mod test_support;
 pub use command::{
     AccountCommand, Command, LibraryCommand, NewDevice, OutputCommand, PlayerCommand,
     PlaylistCommand, QueueCommand, QueueSource, RemoteCommand, Reply, SettingsCommand, SongCommand,
-    SyncKind,
 };
 pub use core::{Core, CoreConfig, CoreHandle};
 pub use dto::{AlbumInfo, ArtistInfo, GrantInfo, PlaylistInfo, SongInfo};
@@ -80,7 +79,7 @@ pub use settings::{
 };
 pub use state::{
     AccountState, AudioFormat, ConnectedInfo, CountsInfo, CurrentOutput, DeviceInfo, LibraryInfo,
-    LibraryState, NowPlaying, OutputInfo, PlayStatus, PlaybackState, PositionAnchor, QueueState,
-    RemoteState, RestorableQueue, ServerCapabilities, Snapshot, StateWatchers, SyncStatus,
+    LibraryState, LoadStatus, NowPlaying, OutputInfo, PlayStatus, PlaybackState, PositionAnchor,
+    QueueState, RemoteState, RestorableQueue, ServerCapabilities, Snapshot, StateWatchers,
     unix_ms_now,
 };

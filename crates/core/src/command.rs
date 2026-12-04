@@ -226,26 +226,13 @@ pub enum SongCommand {
     },
 }
 
-/// What kind of sync to report. The load treats both as a mode label.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum SyncKind {
-    /// A reload on top of a loaded library.
-    Incremental,
-    /// A first load, or a full reload.
-    Full,
-}
-
 /// Library commands.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum LibraryCommand {
     /// Starts a session load. Returns once it has started, or at once when one
-    /// is already running. `kind` is only the reported mode label.
-    SyncNow {
-        /// Which kind.
-        kind: SyncKind,
-    },
+    /// is already running.
+    Refresh,
     /// Restricts every list to these library ids; `None` shows all.
     #[serde(rename_all = "camelCase")]
     SetFilter {

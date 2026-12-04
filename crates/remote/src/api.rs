@@ -101,6 +101,15 @@ fn no_content() -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
+/// Library routes answer `libraryNotLoaded` until the desktop's first load
+/// finishes, so an empty session catalog is not mistaken for an empty library.
+fn ensure_library_loaded(core: &CoreHandle) -> Result<(), ApiError> {
+    if core.snapshot().library.loaded_at.is_none() {
+        return Err(ApiError::library_not_loaded());
+    }
+    Ok(())
+}
+
 impl TryFrom<schema::QueueSource> for ndp_core::QueueSource {
     type Error = ApiError;
 
@@ -562,8 +571,8 @@ pub(crate) struct SearchQuery {
     limit: Option<u32>,
 }
 
-/// Searches the desktop's local library copy. Works while the desktop is
-/// offline.
+/// Searches the desktop's loaded library. Answers `libraryNotLoaded` (409)
+/// until the first load finishes.
 #[utoipa::path(
     get, path = "/remote/v1/library/search", tag = "library", operation_id = "search",
     security(("bearerAuth" = ["library:read"])),
@@ -575,6 +584,7 @@ pub(crate) async fn library_search(
     State(st): State<AppState>,
     ApiQuery(q): ApiQuery<SearchQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    ensure_library_loaded(&st.core)?;
     let limit = q.limit.unwrap_or(20).clamp(1, 100);
     let kind = match q.kind.unwrap_or_default() {
         SearchGroup::All => SearchKind::All,
@@ -666,6 +676,7 @@ pub(crate) async fn library_albums(
     State(st): State<AppState>,
     ApiQuery(q): ApiQuery<AlbumsQuery>,
 ) -> Result<Json<impl Serialize>, ApiError> {
+    ensure_library_loaded(&st.core)?;
     let offset = q.offset.unwrap_or(0);
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
     let key = match q.sort.unwrap_or_default() {
@@ -717,6 +728,7 @@ pub(crate) async fn library_album(
     State(st): State<AppState>,
     ApiPath(id): ApiPath<String>,
 ) -> Result<Json<impl Serialize>, ApiError> {
+    ensure_library_loaded(&st.core)?;
     let library = st.core.library();
     let wanted = id.clone();
     let found = blocking(move || library.album_with_songs(&wanted)).await?;
@@ -738,6 +750,7 @@ pub(crate) async fn library_artists(
     State(st): State<AppState>,
     ApiQuery(q): ApiQuery<PageQuery>,
 ) -> Result<Json<impl Serialize>, ApiError> {
+    ensure_library_loaded(&st.core)?;
     let offset = q.offset.unwrap_or(0);
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
     let library = st.core.library();
@@ -775,6 +788,7 @@ pub(crate) async fn library_artist(
     State(st): State<AppState>,
     ApiPath(id): ApiPath<String>,
 ) -> Result<Json<impl Serialize>, ApiError> {
+    ensure_library_loaded(&st.core)?;
     let library = st.core.library();
     let filter = st.core.library_filter();
     let wanted = id.clone();
@@ -806,6 +820,7 @@ pub(crate) async fn library_artist(
 pub(crate) async fn playlists(
     State(st): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    ensure_library_loaded(&st.core)?;
     let library = st.core.library();
     let rows = blocking(move || library.playlists()).await?;
     Ok(Json(serde_json::json!({
@@ -839,6 +854,7 @@ pub(crate) async fn playlist(
     State(st): State<AppState>,
     ApiPath(id): ApiPath<String>,
 ) -> Result<Json<impl Serialize>, ApiError> {
+    ensure_library_loaded(&st.core)?;
     let library = st.core.library();
     let wanted = id.clone();
     let (rows, songs) =

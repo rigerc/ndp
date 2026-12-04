@@ -210,15 +210,15 @@ pub struct QueueState {
     pub restorable_queue: Option<RestorableQueue>,
 }
 
-/// Where a sync is.
+/// Where a library load is.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
-pub enum SyncStatus {
-    /// No sync is running.
+pub enum LoadStatus {
+    /// No load is running.
     Idle,
-    /// A sync is running.
+    /// A load is running.
     #[serde(rename_all = "camelCase")]
-    Syncing {
+    Loading {
         /// Phase name: `libraries`, `artists`, `albums`, `songs`, `playlists`,
         /// `totals`.
         phase: String,
@@ -226,8 +226,6 @@ pub enum SyncStatus {
         done: u64,
         /// Items expected, when known.
         total: Option<u64>,
-        /// `full` or `incremental`.
-        mode: String,
     },
 }
 
@@ -255,36 +253,34 @@ pub struct CountsInfo {
     pub playlists: i64,
 }
 
-/// Slice: the local library and its sync.
+/// Slice: the session library and its load.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryState {
-    /// Sync progress.
-    pub sync: SyncStatus,
-    /// When the last successful sync finished (ISO-8601 UTC).
-    pub last_synced: Option<String>,
-    /// The error of the last sync, cleared by the next success.
+    /// Load progress.
+    pub load: LoadStatus,
+    /// When the last successful load finished (ISO-8601 UTC); `None` until the
+    /// first load completes.
+    pub loaded_at: Option<String>,
+    /// The error of the last load, cleared by the next success.
     pub error: Option<String>,
-    /// Libraries known from the last sync.
+    /// Libraries known from the last load.
     pub libraries: Vec<LibraryInfo>,
     /// The active filter: `None` shows all libraries.
     pub filter: Option<Vec<i64>>,
     /// Counts under the filter.
     pub counts: CountsInfo,
-    /// Writes (scrobbles, stars, ratings) waiting to reach the server.
-    pub outbox_pending: u32,
 }
 
 impl Default for LibraryState {
     fn default() -> Self {
         Self {
-            sync: SyncStatus::Idle,
-            last_synced: None,
+            load: LoadStatus::Idle,
+            loaded_at: None,
             error: None,
             libraries: Vec::new(),
             filter: None,
             counts: CountsInfo::default(),
-            outbox_pending: 0,
         }
     }
 }
