@@ -1,5 +1,10 @@
 //! Sync orchestration: run the library syncer against the connected server
 //! and publish progress.
+//!
+//! R2 replaces this engine with [`crate::load`]. The module stays compiled
+//! until R2b removes it, so it may be unused.
+
+#![allow(dead_code)]
 
 use std::cell::Cell;
 use std::sync::Arc;
@@ -48,7 +53,7 @@ pub(crate) fn default_kind(ctx: &Ctx) -> SyncKind {
 /// Runs one sync and waits for it. Returns at once when one is running.
 pub(crate) async fn run(ctx: &Arc<Ctx>, kind: SyncKind) -> Result<()> {
     let session = ctx.require_session()?;
-    let Ok(_guard) = ctx.sync_lock.try_lock() else {
+    let Ok(_guard) = ctx.load_lock.try_lock() else {
         return Ok(());
     };
     let mode = match kind {

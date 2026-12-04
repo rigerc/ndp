@@ -21,6 +21,9 @@ use crate::state::{
 };
 
 /// Key of the last successful sync in the library's `sync_state` table.
+///
+/// Kept while the old sync engine is still compiled; the session load records
+/// its time in [`Ctx::loaded_at`] instead.
 pub(crate) const LAST_SYNC_KEY: &str = ndp_library::LAST_SYNC;
 
 pub(crate) struct Ctx {
@@ -36,7 +39,12 @@ pub(crate) struct Ctx {
     pub player: mpsc::UnboundedSender<CtlMsg>,
     pub rt: tokio::runtime::Handle,
     pub syncer: Syncer,
-    pub sync_lock: tokio::sync::Mutex<()>,
+    /// Held for the length of one session load. A second load returns at once.
+    pub load_lock: tokio::sync::Mutex<()>,
+    /// Set to stop a running load between pages.
+    pub load_cancel: AtomicBool,
+    /// When the last successful load finished (ISO-8601 UTC), kept in memory.
+    pub loaded_at: Mutex<Option<String>>,
     pub outbox_wake: Notify,
     /// Bumped whenever a connection attempt starts or the account changes, so
     /// older retry loops notice they are stale.
@@ -100,7 +108,9 @@ impl Ctx {
             player: parts.player,
             rt: parts.rt,
             syncer: Syncer::new(),
-            sync_lock: tokio::sync::Mutex::new(()),
+            load_lock: tokio::sync::Mutex::new(()),
+            load_cancel: AtomicBool::new(false),
+            loaded_at: Mutex::new(None),
             outbox_wake: Notify::new(),
             account_epoch: AtomicU64::new(0),
             settings_dirty: AtomicBool::new(false),
@@ -180,13 +190,31 @@ impl Ctx {
 
     // ---- library state ---------------------------------------------------
 
-    /// Re-reads libraries, counts, sync time and the outbox size.
+    /// When the last successful session load finished.
+    pub fn loaded_at(&self) -> Option<String> {
+        self.loaded_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Records when the session library was last filled.
+    pub fn set_loaded_at(&self, value: Option<String>) {
+        *self
+            .loaded_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = value;
+    }
+
+    /// Re-reads libraries, counts, load time and the outbox size.
     pub fn refresh_library_state(&self) {
         let filter = self.library_filter();
         let libraries = self.library.libraries().unwrap_or_default();
         let counts = self.library.counts(&filter).unwrap_or_default();
-        let last = self.library.state_get(LAST_SYNC_KEY).ok().flatten();
-        let pending = self.library.outbox_len().unwrap_or(0).max(0) as u32;
+        let last = self.loaded_at();
+        // Writes go straight to the server now; the column stays for R4's wire
+        // rename and reads as zero.
+        let pending = 0;
         let filter_ids = filter.library_ids;
         self.hub.update_library(|s| {
             s.libraries = libraries
@@ -210,6 +238,9 @@ impl Ctx {
 
     // ---- outbox ----------------------------------------------------------
 
+    /// Queues a server write. Kept while the old outbox worker is compiled;
+    /// R2 no longer calls it.
+    #[allow(dead_code)]
     pub fn enqueue_outbox(&self, kind: &str, payload: &Value, subject: Option<&str>) -> Result<()> {
         self.library.outbox_enqueue(kind, payload, subject)?;
         self.hub.update_library(|s| s.outbox_pending += 1);

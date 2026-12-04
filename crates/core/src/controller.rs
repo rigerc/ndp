@@ -1114,14 +1114,18 @@ impl Controller {
         if let Err(error) = self.ctx.library.record_play(&id) {
             tracing::debug!(%error, "cannot record play locally");
         }
-        if self.ctx.settings().account.is_some() {
-            let payload = json!({ "timeMs": tracker.started_unix_ms(), "submission": true });
-            if let Err(error) =
-                self.ctx
-                    .enqueue_outbox(ndp_library::outbox_kind::SCROBBLE, &payload, Some(&id))
-            {
-                self.ctx.hub.emit_error(error);
-            }
+        if let Some(session) = self.ctx.session() {
+            let client = session.server.rest().clone();
+            let song_id = id.clone();
+            let started_ms = tracker.started_unix_ms() as i64;
+            self.ctx.rt.spawn(async move {
+                if let Err(error) = client
+                    .scrobble(&song_id, Some(started_ms), Some(true))
+                    .await
+                {
+                    tracing::warn!(%error, "scrobble submission failed");
+                }
+            });
         }
         self.ctx
             .hub
@@ -1273,7 +1277,12 @@ mod tests {
     use crate::command::{QueueCommand, QueueSource, SongCommand};
     use crate::events::Event;
     use crate::queue::RepeatMode;
-    use crate::test_support::{Harness, wav};
+    use crate::test_support::{
+        Harness, attach_rest, error_envelope, mock_rest_server, ok_envelope, wav,
+    };
+    use ndp_library::SongRecord;
+    use wiremock::Mock;
+    use wiremock::matchers::{method, path};
 
     fn songs(ids: &[&str]) -> QueueSource {
         QueueSource::Songs {
@@ -1583,12 +1592,16 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_listened_track_is_scrobbled_into_the_outbox() {
+    async fn a_listened_track_is_scrobbled_once_on_the_server() {
         let mut h = Harness::new(true);
         h.add_song("a", "wav", 1.0);
-        h.ctx.update_settings(|p| {
-            p.settings.account = Some(crate::settings::AccountRecord::default());
-        });
+        let server = mock_rest_server().await;
+        Mock::given(method("GET"))
+            .and(path("/rest/scrobble"))
+            .respond_with(ok_envelope(serde_json::json!({})))
+            .mount(&server)
+            .await;
+        attach_rest(&h.ctx, &server.uri()).await;
         h.run(replace(&["a"], 0)).await.unwrap();
         h.wait("a plays", playing).await;
         h.wait(
@@ -1596,11 +1609,15 @@ mod tests {
             |e| matches!(e, Event::Playback(p) if p.status == PlayStatus::Stopped),
         )
         .await;
-        let pending = h.ctx.library.outbox_peek(10).unwrap();
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].kind, "scrobble");
-        assert_eq!(pending[0].subject_id.as_deref(), Some("a"));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while submission_count(&server).await == 0 {
+            assert!(tokio::time::Instant::now() < deadline, "no scrobble sent");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(submission_count(&server).await, 1, "submitted exactly once");
         assert_eq!(h.ctx.library.song("a").unwrap().unwrap().play_count, 1);
+        assert_eq!(h.ctx.library.outbox_len().unwrap(), 0, "no outbox");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1608,23 +1625,18 @@ mod tests {
         let mut h = Harness::new(true);
         h.add_song("a", "wav", 30.0);
         h.add_song("b", "wav", 30.0);
-        h.ctx.update_settings(|p| {
-            p.settings.account = Some(crate::settings::AccountRecord::default());
-        });
         h.run(replace(&["a", "b"], 0)).await.unwrap();
         h.wait("a plays", playing).await;
         h.run(PlayerCommand::Next).await.unwrap();
         h.wait("b plays", now_playing_is("b")).await;
         assert_eq!(h.ctx.library.outbox_len().unwrap(), 0);
+        assert_eq!(h.ctx.library.song("a").unwrap().unwrap().play_count, 0);
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn love_and_rate_write_locally_and_queue_for_the_server() {
+    async fn love_and_rate_write_locally_without_a_connection() {
         let mut h = Harness::new(false);
         h.add_song("a", "wav", 3.0);
-        h.ctx.update_settings(|p| {
-            p.settings.account = Some(crate::settings::AccountRecord::default());
-        });
         h.run(SongCommand::Love {
             song_id: "a".into(),
         })
@@ -1654,15 +1666,127 @@ mod tests {
         let row = h.ctx.library.song("a").unwrap().unwrap();
         assert!(row.loved);
         assert_eq!(row.rating, 4);
-        let outbox = h.ctx.library.outbox_peek(10).unwrap();
-        assert_eq!(
-            outbox.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(),
-            ["star", "rating"]
-        );
+        assert_eq!(h.ctx.library.outbox_len().unwrap(), 0, "no outbox write");
         h.wait("song changed", |e| {
             matches!(e, Event::Library(crate::events::LibraryEvent::SongChanged { id }) if id == "a")
         })
         .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn love_and_rate_write_through_to_the_server() {
+        let h = Harness::new(false);
+        h.add_song("a", "wav", 3.0);
+        let server = mock_rest_server().await;
+        Mock::given(method("GET"))
+            .and(path("/rest/star"))
+            .respond_with(ok_envelope(serde_json::json!({})))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/rest/setRating"))
+            .respond_with(ok_envelope(serde_json::json!({})))
+            .mount(&server)
+            .await;
+        attach_rest(&h.ctx, &server.uri()).await;
+
+        h.run(SongCommand::Love {
+            song_id: "a".into(),
+        })
+        .await
+        .unwrap();
+        h.run(SongCommand::Rate {
+            song_id: "a".into(),
+            rating: 4,
+        })
+        .await
+        .unwrap();
+
+        let row = h.ctx.library.song("a").unwrap().unwrap();
+        assert!(row.loved);
+        assert_eq!(row.rating, 4);
+        assert_eq!(route_count(&server, "/rest/star").await, 1);
+        assert_eq!(route_count(&server, "/rest/setRating").await, 1);
+        assert_eq!(h.ctx.library.outbox_len().unwrap(), 0, "no outbox write");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_write_restores_the_value_and_timestamps() {
+        let h = Harness::new(false);
+        h.ctx
+            .library
+            .upsert_songs(&[SongRecord {
+                id: "a".into(),
+                library_id: 1,
+                title: "Title a".into(),
+                rating: 2,
+                rated_at: Some("2026-01-01T00:00:00Z".into()),
+                loved: true,
+                loved_at: Some("2026-01-02T00:00:00Z".into()),
+                ..SongRecord::default()
+            }])
+            .unwrap();
+        let server = mock_rest_server().await;
+        Mock::given(method("GET"))
+            .and(path("/rest/setRating"))
+            .respond_with(error_envelope(50, "not allowed"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/rest/unstar"))
+            .respond_with(error_envelope(50, "not allowed"))
+            .mount(&server)
+            .await;
+        attach_rest(&h.ctx, &server.uri()).await;
+
+        let error = h
+            .run(SongCommand::Rate {
+                song_id: "a".into(),
+                rating: 5,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), crate::ErrorKind::Auth);
+        let flags = h.ctx.library.song_flags("a").unwrap();
+        assert_eq!(flags.rating, 2);
+        assert_eq!(flags.rated_at.as_deref(), Some("2026-01-01T00:00:00Z"));
+
+        let error = h
+            .run(SongCommand::Unlove {
+                song_id: "a".into(),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), crate::ErrorKind::Auth);
+        let flags = h.ctx.library.song_flags("a").unwrap();
+        assert!(flags.loved);
+        assert_eq!(flags.loved_at.as_deref(), Some("2026-01-02T00:00:00Z"));
+    }
+
+    async fn route_count(server: &wiremock::MockServer, route: &str) -> usize {
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter(|request| request.url.path() == route)
+            .count()
+    }
+
+    async fn submission_count(server: &wiremock::MockServer) -> usize {
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter(|request| {
+                request.url.path() == "/rest/scrobble"
+                    && request
+                        .url
+                        .query_pairs()
+                        .any(|(key, value)| key == "submission" && value == "true")
+            })
+            .count()
     }
 
     #[tokio::test(flavor = "multi_thread")]

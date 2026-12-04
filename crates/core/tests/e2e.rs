@@ -252,10 +252,7 @@ async fn fixture_end_to_end() {
     .unwrap();
     let local = core.library().song(&song_id).unwrap().unwrap();
     assert!(local.loved && local.rating == 4, "optimistic local write");
-    wait_until("outbox flush", 30, || {
-        core.snapshot().library.outbox_pending == 0
-    })
-    .await;
+    // The command writes through before it returns, so no outbox to wait for.
     let remote = server.subsonic().song(&song_id).await.unwrap();
     assert!(remote.starred.is_some(), "star reached the server");
     assert_eq!(remote.user_rating, Some(4));
@@ -270,10 +267,6 @@ async fn fixture_end_to_end() {
     })
     .await
     .unwrap();
-    wait_until("second flush", 30, || {
-        core.snapshot().library.outbox_pending == 0
-    })
-    .await;
     let remote = server.subsonic().song(&song_id).await.unwrap();
     assert!(remote.starred.is_none());
     assert!(remote.user_rating.is_none() || remote.user_rating == Some(0));
@@ -307,17 +300,26 @@ async fn fixture_end_to_end() {
         _ => None,
     })
     .await;
-    wait_until("scrobble flush", 30, || {
-        core.snapshot().library.outbox_pending == 0
-    })
-    .await;
-    let after = server
-        .subsonic()
-        .song(&target)
-        .await
-        .unwrap()
-        .play_count
-        .unwrap_or(0);
+    // Submission goes straight to the server from a background task now, so
+    // poll the server rather than the (always-empty) outbox counter.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let after = loop {
+        let after = server
+            .subsonic()
+            .song(&target)
+            .await
+            .unwrap()
+            .play_count
+            .unwrap_or(0);
+        if after > before {
+            break after;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "scrobble never reached the server (play count {before})"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
     assert!(after > before, "play count {before} -> {after}");
     assert!(core.library().song(&target).unwrap().unwrap().play_count >= 1);
 

@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_i
 use crate::error::{Error, Result};
 use crate::model::{
     AlbumFingerprint, AlbumRecord, ArtistRecord, LibraryRecord, PlaylistRecord, SONG_COLUMNS,
-    SongRecord, SongRow,
+    SongFlags, SongRecord, SongRow,
 };
 
 /// The schema applied to a fresh session database.
@@ -464,6 +464,48 @@ impl Library {
     }
 
     // ---- local optimistic writes -----------------------------------------
+
+    /// Reads the rating and star fields of a song, for a write-through rollback.
+    pub fn song_flags(&self, song_id: &str) -> Result<SongFlags> {
+        self.read(|c| {
+            let flags = c
+                .query_row(
+                    "SELECT rating, rated_at, loved, loved_at FROM songs WHERE id = ?1",
+                    [song_id],
+                    |r| {
+                        Ok(SongFlags {
+                            rating: r.get(0)?,
+                            rated_at: r.get(1)?,
+                            loved: r.get(2)?,
+                            loved_at: r.get(3)?,
+                        })
+                    },
+                )
+                .optional()?;
+            flags.ok_or_else(|| Error::NotFound(song_id.to_owned()))
+        })
+    }
+
+    /// Puts all four rating/star fields back, timestamps included.
+    pub fn restore_flags(&self, song_id: &str, flags: &SongFlags) -> Result<()> {
+        let n = self.write(|c| {
+            Ok(c.execute(
+                "UPDATE songs SET rating = ?2, rated_at = ?3, loved = ?4, loved_at = ?5
+                 WHERE id = ?1",
+                params![
+                    song_id,
+                    flags.rating,
+                    flags.rated_at.as_deref(),
+                    flags.loved,
+                    flags.loved_at.as_deref()
+                ],
+            )?)
+        })?;
+        if n == 0 {
+            return Err(Error::NotFound(song_id.to_owned()));
+        }
+        Ok(())
+    }
 
     /// Sets a song's rating (0 to 5) locally.
     pub fn set_rating(&self, song_id: &str, rating: i64) -> Result<()> {

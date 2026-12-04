@@ -244,6 +244,22 @@ pub struct PlaylistRecord {
     pub rules: Option<String>,
 }
 
+/// The rating and star fields of a song, as a write-through rollback needs them.
+///
+/// The visible `rating` and `loved` flags are here together with the timestamps
+/// the server also owns, so a refused write can put all four back.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SongFlags {
+    /// Rating 0 to 5.
+    pub rating: i64,
+    /// When the rating was set.
+    pub rated_at: Option<String>,
+    /// Starred.
+    pub loved: bool,
+    /// When the song was starred.
+    pub loved_at: Option<String>,
+}
+
 /// A song as read for the UI (the commonly shown columns).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SongRow {

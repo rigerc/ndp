@@ -143,6 +143,30 @@ impl From<ndp_library::Error> for CoreError {
     }
 }
 
+impl From<ndp_navidrome::opensubsonic::Error> for CoreError {
+    fn from(err: ndp_navidrome::opensubsonic::Error) -> Self {
+        use ndp_navidrome::opensubsonic::{Error as E, SubsonicErrorCode};
+        let code = err.api_error_code();
+        match code {
+            Some(
+                SubsonicErrorCode::WrongCredentials
+                | SubsonicErrorCode::TokenAuthNotSupported
+                | SubsonicErrorCode::AuthMechanismNotSupported
+                | SubsonicErrorCode::ConflictingAuthentication
+                | SubsonicErrorCode::InvalidApiKey
+                | SubsonicErrorCode::NotAuthorized,
+            ) => Self::Auth(err.to_string()),
+            Some(SubsonicErrorCode::NotFound) => Self::NotFound(err.to_string()),
+            _ => match err {
+                E::Http(error) => Self::Network(error.to_string()),
+                E::Parse(message) => Self::Internal(message),
+                E::Url(error) => Self::Invalid(error.to_string()),
+                other => Self::Network(other.to_string()),
+            },
+        }
+    }
+}
+
 impl From<ndp_audio::AudioError> for CoreError {
     fn from(err: ndp_audio::AudioError) -> Self {
         Self::Unavailable(err.to_string())

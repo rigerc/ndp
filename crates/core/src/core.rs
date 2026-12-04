@@ -24,7 +24,7 @@ use crate::secrets::SecretStore;
 use crate::settings::{PairedDevice, PersistedSettings};
 use crate::source::{NavidromeProvider, SourceProvider};
 use crate::state::{DeviceInfo, OutputInfo, Snapshot, StateWatchers, unix_ms_now};
-use crate::{account, outbox, resolve, sync};
+use crate::{account, outbox, resolve};
 
 /// What [`Core::start`] needs from the app.
 pub struct CoreConfig {
@@ -106,7 +106,6 @@ impl Core {
         controller::spawn(ctx.clone(), rx, tx, engine, provider, Start { restored });
         ctx.refresh_library_state();
         ctx.rt.spawn(outbox::worker(ctx.clone()));
-        ctx.rt.spawn(sync::periodic(ctx.clone()));
         account::restore(&ctx);
         Ok(CoreHandle {
             inner: Arc::new(HandleInner {
@@ -363,6 +362,7 @@ impl CoreHandle {
 /// Saves state and stops the workers.
 async fn finish(ctx: &Arc<Ctx>) {
     ctx.shutting_down.store(true, Ordering::Release);
+    ctx.load_cancel.store(true, Ordering::Release);
     ctx.shutdown_wake.notify_waiters();
     ctx.syncer.cancel_handle().store(true, Ordering::Relaxed);
     let (done, wait) = oneshot::channel();
@@ -464,14 +464,18 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// A local write that also has to reach the server.
+#[derive(Clone, Copy)]
 enum SongWrite {
     Love(bool),
     Rate(u8),
 }
 
+/// Applies a love or rating locally, then writes it through to the server.
+///
+/// The local row is updated first so the UI responds at once. If the server
+/// refuses, all four rating/star fields (values and timestamps) are put back
+/// and the error is returned; `SongChanged` is only emitted after success.
 async fn song(ctx: &Arc<Ctx>, cmd: SongCommand) -> Result<Reply> {
-    use ndp_library::outbox_kind;
-    use serde_json::json;
     let (song_id, write) = match cmd {
         SongCommand::Love { song_id } => (song_id, SongWrite::Love(true)),
         SongCommand::Unlove { song_id } => (song_id, SongWrite::Love(false)),
@@ -484,10 +488,8 @@ async fn song(ctx: &Arc<Ctx>, cmd: SongCommand) -> Result<Reply> {
             (song_id, SongWrite::Rate(rating))
         }
     };
-    let (kind, payload) = match &write {
-        SongWrite::Love(starred) => (outbox_kind::STAR, json!({ "starred": starred })),
-        SongWrite::Rate(rating) => (outbox_kind::RATING, json!({ "rating": rating })),
-    };
+    let id = song_id.clone();
+    let old = blocking(ctx, move |ctx| Ok(ctx.library.song_flags(&id)?)).await?;
     let id = song_id.clone();
     blocking(ctx, move |ctx| {
         match write {
@@ -497,12 +499,19 @@ async fn song(ctx: &Arc<Ctx>, cmd: SongCommand) -> Result<Reply> {
         Ok(())
     })
     .await?;
-    if ctx.settings().account.is_some() {
-        let id = song_id.clone();
-        blocking(ctx, move |ctx| {
-            ctx.enqueue_outbox(kind, &payload, Some(&id))
-        })
-        .await?;
+
+    if let Some(session) = ctx.session() {
+        let rest = session.server.rest();
+        let result = match write {
+            SongWrite::Love(true) => rest.star(&[song_id.as_str()], &[], &[]).await,
+            SongWrite::Love(false) => rest.unstar(&[song_id.as_str()], &[], &[]).await,
+            SongWrite::Rate(rating) => rest.set_rating(&song_id, i32::from(rating)).await,
+        };
+        if let Err(error) = result {
+            let id = song_id.clone();
+            blocking(ctx, move |ctx| Ok(ctx.library.restore_flags(&id, &old)?)).await?;
+            return Err(error.into());
+        }
     }
     ctx.hub.emit_library(LibraryEvent::SongChanged {
         id: song_id.clone(),
@@ -515,11 +524,11 @@ async fn library(ctx: &Arc<Ctx>, cmd: LibraryCommand) -> Result<Reply> {
     match cmd {
         LibraryCommand::SyncNow { kind } => {
             ctx.require_session()?;
-            let ctx = ctx.clone();
             let task = ctx.clone();
+            let runner = task.clone();
             task.rt.spawn(async move {
                 // Failures are reported through SyncFinished and the slice.
-                let _ = sync::run(&ctx, kind).await;
+                let _ = crate::load::session(&runner, kind).await;
             });
             Ok(Reply::Ack)
         }
@@ -555,7 +564,7 @@ async fn playlist(ctx: &Arc<Ctx>, cmd: PlaylistCommand) -> Result<Reply> {
                 .and_then(|v| v.as_str())
                 .map(str::to_owned)
                 .ok_or_else(|| CoreError::Internal("createPlaylist returned no id".into()))?;
-            sync::refresh_playlists(ctx).await?;
+            crate::load::playlists(ctx).await?;
             Ok(Reply::Id(id))
         }
         PlaylistCommand::AddSongs {
@@ -573,7 +582,7 @@ async fn playlist(ctx: &Arc<Ctx>, cmd: PlaylistCommand) -> Result<Reply> {
                 .subsonic()
                 .raw("updatePlaylist", &params)
                 .await?;
-            sync::refresh_playlists(ctx).await?;
+            crate::load::playlists(ctx).await?;
             Ok(Reply::Ack)
         }
         PlaylistCommand::CreateSmart {
@@ -592,7 +601,7 @@ async fn playlist(ctx: &Arc<Ctx>, cmd: PlaylistCommand) -> Result<Reply> {
                     rules: Some(criteria.to_value()),
                 })
                 .await?;
-            sync::refresh_playlists(ctx).await?;
+            crate::load::playlists(ctx).await?;
             Ok(Reply::Id(id))
         }
         PlaylistCommand::UpdateSmart {
@@ -615,7 +624,7 @@ async fn playlist(ctx: &Arc<Ctx>, cmd: PlaylistCommand) -> Result<Reply> {
                     },
                 )
                 .await?;
-            sync::refresh_playlists(ctx).await?;
+            crate::load::playlists(ctx).await?;
             Ok(Reply::Ack)
         }
         PlaylistCommand::Delete { id } => {
@@ -630,7 +639,7 @@ async fn playlist(ctx: &Arc<Ctx>, cmd: PlaylistCommand) -> Result<Reply> {
                         .await?;
                 }
             }
-            sync::refresh_playlists(ctx).await?;
+            crate::load::playlists(ctx).await?;
             Ok(Reply::Ack)
         }
         PlaylistCommand::ExportNsp {

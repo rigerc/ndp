@@ -199,8 +199,8 @@ fn yes() -> bool {
     true
 }
 
-/// Loves and ratings. They are written locally first and reach the server
-/// through the outbox.
+/// Loves and ratings. The local row changes first and the server is written
+/// through to; a refused write is rolled back and returned as an error.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum SongCommand {
@@ -240,8 +240,8 @@ pub enum SyncKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum LibraryCommand {
-    /// Starts a sync. Returns once it has started, or at once when one is
-    /// already running.
+    /// Starts a session load. Returns once it has started, or at once when one
+    /// is already running. `kind` is only the reported mode label.
     SyncNow {
         /// Which kind.
         kind: SyncKind,

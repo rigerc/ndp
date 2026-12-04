@@ -205,6 +205,7 @@ fn finalize(ctx: &Arc<Ctx>, server: Server, url: &str, user: &str, epoch: u64) {
         capabilities: ServerCapabilities::from(server.capabilities()),
     };
     session::replace(&ctx.session, Some(Arc::new(Session { server })));
+    ctx.load_cancel.store(false, Ordering::Release);
     ctx.hub.publish_account(AccountState::Connected(info));
     ctx.outbox_wake.notify_one();
     let ctx = ctx.clone();
@@ -220,8 +221,8 @@ async fn post_connect(ctx: &Arc<Ctx>, epoch: u64) {
     if ctx.account_epoch.load(Ordering::Acquire) != epoch {
         return;
     }
-    let kind = crate::sync::default_kind(ctx);
-    if let Err(error) = crate::sync::run(ctx, kind).await {
+    let kind = crate::load::default_kind(ctx);
+    if let Err(error) = crate::load::session(ctx, kind).await {
         ctx.hub.emit_error(error);
     }
 }
@@ -352,10 +353,11 @@ async fn reconnect_loop(ctx: &Arc<Ctx>, record: AccountRecord, epoch: u64) {
     }
 }
 
-/// Forgets the account: secrets, grant, session and queue. The synced library
-/// is kept.
+/// Forgets the account: secrets, grant, session, queue, catalog and artwork.
+/// The next account starts with an empty session library.
 pub(crate) async fn sign_out(ctx: &Arc<Ctx>) -> Result<()> {
     ctx.account_epoch.fetch_add(1, Ordering::AcqRel);
+    ctx.load_cancel.store(true, Ordering::Release);
     ctx.syncer.cancel_handle().store(true, Ordering::Relaxed);
     let record = ctx.settings().account;
     if let (Some(session), Some(record)) = (ctx.session(), &record)
@@ -369,6 +371,13 @@ pub(crate) async fn sign_out(ctx: &Arc<Ctx>) -> Result<()> {
         let key = account_key(&record.url, &record.user);
         secrets_blocking(ctx, move |s| s.delete(&key)).await?;
     }
+    // Wait for any load still finishing a page before emptying the catalog, so
+    // a late write cannot put rows back into the signed-out library.
+    let _load_done = ctx.load_lock.lock().await;
+    ctx.library.clear()?;
+    ctx.artwork.clear()?;
+    ctx.set_loaded_at(None);
+    ctx.refresh_library_state();
     ctx.update_settings(|p| p.settings.account = None);
     ctx.flush_settings()?;
     let _ = ctx.player.send(CtlMsg::SignedOut);
@@ -417,7 +426,6 @@ mod grant_tests {
     use serde_json::json;
     use wiremock::matchers::{header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
-
     fn grant(id: &str, current: bool) -> serde_json::Value {
         json!({
             "id": id, "name": "laptop", "client": "Segue", "scopes": ["all"],
@@ -479,5 +487,45 @@ mod grant_tests {
             revoke_grant(&v1, "g").await,
             Err(CoreError::Unavailable(_))
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ndp_library::LibraryFilter;
+
+    use crate::command::AccountCommand;
+    use crate::test_support::Harness;
+
+    /// A 1×1 PNG: enough for the artwork cache's format check.
+    const PNG: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, b'I', b'D', b'A', b'T', 0x78, 0x9c, 0x62, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, b'I',
+        b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
+    ];
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn signing_out_empties_the_catalog_and_the_artwork_cache() {
+        let h = Harness::new(false);
+        h.add_song("a", "wav", 3.0);
+        h.ctx
+            .artwork
+            .put_original("cover", PNG)
+            .expect("artwork written");
+        assert!(h.ctx.artwork.get("cover", 0).is_some());
+        assert!(h.ctx.artwork.total_bytes().unwrap() > 0);
+
+        h.run(AccountCommand::SignOut).await.expect("sign out");
+
+        let all = LibraryFilter::all();
+        assert_eq!(h.ctx.library.counts(&all).unwrap().songs, 0);
+        assert!(h.ctx.library.libraries().unwrap().is_empty());
+        assert!(h.ctx.library.song("a").unwrap().is_none());
+        assert!(h.ctx.artwork.get("cover", 0).is_none());
+        assert_eq!(h.ctx.artwork.total_bytes().unwrap(), 0);
+        assert_eq!(h.ctx.loaded_at(), None);
+        assert_eq!(h.ctx.hub.library().counts.songs, 0);
     }
 }

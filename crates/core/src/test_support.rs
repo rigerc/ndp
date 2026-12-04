@@ -16,6 +16,80 @@ use crate::secrets::MemorySecretStore;
 use crate::settings::PersistedSettings;
 use crate::source::{BoxFuture, OpenRequest, SourceProvider};
 
+/// Starts a mock Navidrome that answers the probe and extension list, so a
+/// real [`ndp_navidrome::Server`] can be built without Docker.
+#[cfg(test)]
+pub async fn mock_rest_server() -> wiremock::MockServer {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, ResponseTemplate};
+
+    let server = wiremock::MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/server"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "name": "Navidrome",
+            "serverVersion": "0.65.0",
+            "specVersion": "1.0.0",
+            "setupRequired": false,
+            "loginMethods": { "password": {} }
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/rest/getOpenSubsonicExtensions"))
+        .respond_with(ok_envelope(serde_json::json!({
+            "openSubsonicExtensions": []
+        })))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// A successful Subsonic envelope with `extra` fields.
+#[cfg(test)]
+pub fn ok_envelope(extra: serde_json::Value) -> wiremock::ResponseTemplate {
+    let mut response = serde_json::json!({
+        "status": "ok",
+        "version": "1.16.1",
+        "type": "navidrome",
+        "openSubsonic": true
+    });
+    if let (Some(response), Some(extra)) = (response.as_object_mut(), extra.as_object()) {
+        for (key, value) in extra {
+            response.insert(key.clone(), value.clone());
+        }
+    }
+    wiremock::ResponseTemplate::new(200)
+        .set_body_json(serde_json::json!({ "subsonic-response": response }))
+}
+
+/// A failed Subsonic envelope.
+#[cfg(test)]
+pub fn error_envelope(code: i32, message: &str) -> wiremock::ResponseTemplate {
+    wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+        "subsonic-response": {
+            "status": "failed",
+            "version": "1.16.1",
+            "error": { "code": code, "message": message }
+        }
+    }))
+}
+
+/// Logs `ctx` in to the mock server at `url`, installing a real session.
+#[cfg(test)]
+pub async fn attach_rest(ctx: &Arc<Ctx>, url: &str) {
+    let server = ndp_navidrome::Server::connect(
+        url,
+        ndp_navidrome::Credentials::password("user", "password"),
+    )
+    .await
+    .expect("mock server");
+    crate::session::replace(
+        &ctx.session,
+        Some(Arc::new(crate::session::Session { server })),
+    );
+}
+
 /// A mono 16-bit PCM WAV of a sine wave.
 pub fn wav(rate: u32, secs: f32) -> Vec<u8> {
     let n = (rate as f32 * secs) as usize;

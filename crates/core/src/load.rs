@@ -1,9 +1,5 @@
 //! The paged session load: reads the server's catalog into the session library.
 //!
-//! R1b only adds the loader. R2 starts it on connect and removes the old sync
-//! engine; until then the loader is exercised only by these tests, so the
-//! module allows dead code.
-//!
 //! The walk is deliberately simple, in the shape of
 //! [`docs/decisions/session-library.md`](../../../docs/decisions/session-library.md):
 //! folders, artists, albums per folder, one unscoped song listing, playlists
@@ -11,14 +7,22 @@
 //! only an empty page ends a walk. Rows are upserted as pages arrive and the
 //! rows the server no longer has are deleted in one transaction after the
 //! complete walk, so the UI never shows an empty library.
+//!
+//! [`session`] is the orchestration R2 wires into connect and Refresh: it owns
+//! the load lock, publishes [`LibraryEvent`] progress and records the time.
+//! [`playlists`] refreshes just the playlist set after a playlist command.
 
-#![allow(dead_code)] // R2 wires the loader into connect; tests use it today.
+#![allow(dead_code)] // Some mapping helpers only run from the fixture test.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ndp_library::{AlbumRecord, ArtistRecord, Library, LibraryRecord, PlaylistRecord, SongRecord};
+use ndp_navidrome::NativeApi;
+use ndp_navidrome::NativeClient;
 use ndp_navidrome::opensubsonic::data::{
     AlbumId3, ArtistId3, Child, ItemDate, MusicFolder, PlaylistWithSongs,
 };
@@ -26,12 +30,20 @@ use ndp_navidrome::opensubsonic::{
     AlbumListOptions, AlbumListType, Client, Error as RestError, Search3Options, SubsonicErrorCode,
 };
 
+use crate::command::SyncKind;
+use crate::ctx::Ctx;
+use crate::error::{CoreError, Result};
+use crate::events::LibraryEvent;
+use crate::state::SyncStatus;
+
 /// Albums and songs requested per page.
 const PAGE_SIZE: u32 = 500;
 /// Attempts for one page, including the first.
 const ATTEMPTS: u32 = 3;
 /// Delay before the second attempt; multiplied by the attempt number.
 const RETRY_DELAY: Duration = Duration::from_millis(250);
+/// Progress events are sent at most this often; phase changes always go out.
+const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 
 /// Which part of a load is running.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +114,9 @@ pub(crate) enum LoadError {
         /// Whether another attempt may succeed.
         retryable: bool,
     },
+    /// Shutdown or sign-out asked the walk to stop.
+    #[error("load cancelled")]
+    Cancelled,
 }
 
 impl LoadError {
@@ -125,115 +140,174 @@ impl LoadError {
     }
 }
 
+impl From<LoadError> for CoreError {
+    fn from(error: LoadError) -> Self {
+        match error {
+            LoadError::Library(error) => error.into(),
+            LoadError::Source { message, .. } => CoreError::Network(message),
+            LoadError::Cancelled => CoreError::Unavailable("load cancelled".into()),
+        }
+    }
+}
+
 /// A catalog the loader can page through. Async and generic: no trait objects.
-pub(crate) trait Source {
+///
+/// The futures are `Send` so a load can run in a spawned task. `Sync` lets the
+/// source (and the native client it borrows) be held across pages.
+pub(crate) trait Source: Sync {
     /// The server's music folders.
-    async fn folders(&self) -> Result<Vec<LibraryRecord>, LoadError>;
+    fn folders(&self) -> impl Future<Output = Result<Vec<LibraryRecord>, LoadError>> + Send;
     /// The server's artists.
-    async fn artists(&self) -> Result<Vec<ArtistRecord>, LoadError>;
+    fn artists(&self) -> impl Future<Output = Result<Vec<ArtistRecord>, LoadError>> + Send;
     /// One page of albums for `folder_id`. An empty page ends the walk.
-    async fn albums(
+    fn albums(
         &self,
         folder_id: i64,
         offset: u32,
         limit: u32,
-    ) -> Result<Vec<AlbumRecord>, LoadError>;
+    ) -> impl Future<Output = Result<Vec<AlbumRecord>, LoadError>> + Send;
     /// One page of the unscoped song listing. An empty page ends the walk.
-    async fn songs(&self, offset: u32, limit: u32) -> Result<SongPage, LoadError>;
+    fn songs(
+        &self,
+        offset: u32,
+        limit: u32,
+    ) -> impl Future<Output = Result<SongPage, LoadError>> + Send;
     /// Every playlist with its song ids.
-    async fn playlists(&self) -> Result<Vec<PlaylistRecord>, LoadError>;
+    fn playlists(&self) -> impl Future<Output = Result<Vec<PlaylistRecord>, LoadError>> + Send;
 }
 
 /// A [`Source`] over the `opensubsonic` client.
-pub(crate) struct RestSource {
+pub(crate) struct RestSource<'a> {
     client: Client,
+    /// The native `/api` client, when the server has one. Only the smart
+    /// playlist rules come from it; the load works without it.
+    native: Option<&'a NativeClient>,
 }
 
-impl RestSource {
-    /// Wraps a configured client.
+impl<'a> RestSource<'a> {
+    /// Wraps a configured client, without native rules.
     pub(crate) fn new(client: Client) -> Self {
-        Self { client }
+        Self {
+            client,
+            native: None,
+        }
+    }
+
+    /// Wraps a configured client and, when available, the native client that
+    /// carries smart playlist rules.
+    pub(crate) fn with_native(client: Client, native: Option<&'a NativeClient>) -> Self {
+        Self { client, native }
     }
 }
 
-impl Source for RestSource {
-    async fn folders(&self) -> Result<Vec<LibraryRecord>, LoadError> {
-        let folders = self
-            .client
-            .get_music_folders()
-            .await
-            .map_err(source_error)?;
-        Ok(folders.iter().map(library_record).collect())
+impl Source for RestSource<'_> {
+    fn folders(&self) -> impl Future<Output = Result<Vec<LibraryRecord>, LoadError>> + Send {
+        async move {
+            let folders = self
+                .client
+                .get_music_folders()
+                .await
+                .map_err(source_error)?;
+            Ok(folders.iter().map(library_record).collect())
+        }
     }
 
-    async fn artists(&self) -> Result<Vec<ArtistRecord>, LoadError> {
-        let artists = self.client.get_artists(None).await.map_err(source_error)?;
-        Ok(artists
-            .index
-            .iter()
-            .flat_map(|index| index.artist.iter())
-            .map(artist_record)
-            .collect())
+    fn artists(&self) -> impl Future<Output = Result<Vec<ArtistRecord>, LoadError>> + Send {
+        async move {
+            let artists = self.client.get_artists(None).await.map_err(source_error)?;
+            Ok(artists
+                .index
+                .iter()
+                .flat_map(|index| index.artist.iter())
+                .map(artist_record)
+                .collect())
+        }
     }
 
-    async fn albums(
+    fn albums(
         &self,
         folder_id: i64,
         offset: u32,
         limit: u32,
-    ) -> Result<Vec<AlbumRecord>, LoadError> {
-        let options = AlbumListOptions::new()
-            .size(limit as i32)
-            .offset(offset as i32)
-            .music_folder_id(folder_id.to_string());
-        let page = self
-            .client
-            .get_album_list2(AlbumListType::AlphabeticalByName, &options)
-            .await
-            .map_err(source_error)?;
-        Ok(page
-            .iter()
-            .map(|album| album_record(album, folder_id))
-            .collect())
-    }
-
-    async fn songs(&self, offset: u32, limit: u32) -> Result<SongPage, LoadError> {
-        let options = Search3Options::new()
-            .artist_count(0)
-            .album_count(0)
-            .song_count(limit as i32)
-            .song_offset(offset as i32);
-        let result = self
-            .client
-            .search3("", &options)
-            .await
-            .map_err(source_error)?;
-        Ok(SongPage {
-            songs: result.song.iter().map(song_record).collect(),
-            // `search3` reports no total, so the walk trusts its own count.
-            total: None,
-        })
-    }
-
-    async fn playlists(&self) -> Result<Vec<PlaylistRecord>, LoadError> {
-        let list = self
-            .client
-            .get_playlists(None)
-            .await
-            .map_err(source_error)?;
-        let mut playlists = Vec::with_capacity(list.len());
-        for entry in list {
-            let full = match self.client.get_playlist(&entry.id).await {
-                Ok(full) => full,
-                // Deleted between the list and the read.
-                Err(error) if error.api_error_code() == Some(SubsonicErrorCode::NotFound) => {
-                    continue;
-                }
-                Err(error) => return Err(source_error(error)),
-            };
-            playlists.push(playlist_record(full));
+    ) -> impl Future<Output = Result<Vec<AlbumRecord>, LoadError>> + Send {
+        async move {
+            let options = AlbumListOptions::new()
+                .size(limit as i32)
+                .offset(offset as i32)
+                .music_folder_id(folder_id.to_string());
+            let page = self
+                .client
+                .get_album_list2(AlbumListType::AlphabeticalByName, &options)
+                .await
+                .map_err(source_error)?;
+            Ok(page
+                .iter()
+                .map(|album| album_record(album, folder_id))
+                .collect())
         }
-        Ok(playlists)
+    }
+
+    fn songs(
+        &self,
+        offset: u32,
+        limit: u32,
+    ) -> impl Future<Output = Result<SongPage, LoadError>> + Send {
+        async move {
+            let options = Search3Options::new()
+                .artist_count(0)
+                .album_count(0)
+                .song_count(limit as i32)
+                .song_offset(offset as i32);
+            let result = self
+                .client
+                .search3("", &options)
+                .await
+                .map_err(source_error)?;
+            Ok(SongPage {
+                songs: result.song.iter().map(song_record).collect(),
+                // `search3` reports no total, so the walk trusts its own count.
+                total: None,
+            })
+        }
+    }
+
+    fn playlists(&self) -> impl Future<Output = Result<Vec<PlaylistRecord>, LoadError>> + Send {
+        async move {
+            let list = self
+                .client
+                .get_playlists(None)
+                .await
+                .map_err(source_error)?;
+            // The native API says which playlists are smart and what their rules
+            // are. Without it every playlist is shown as a regular one.
+            let rules: HashMap<String, serde_json::Value> = match self.native {
+                Some(native) => match native.playlists().await {
+                    Ok(all) => all
+                        .into_iter()
+                        .filter_map(|p| p.rules.map(|r| (p.id, r)))
+                        .filter(|(_, rules)| !rules.is_null())
+                        .collect(),
+                    Err(error) => {
+                        tracing::info!(%error, "smart playlist rules unavailable");
+                        HashMap::new()
+                    }
+                },
+                None => HashMap::new(),
+            };
+            let mut playlists = Vec::with_capacity(list.len());
+            for entry in list {
+                let full = match self.client.get_playlist(&entry.id).await {
+                    Ok(full) => full,
+                    // Deleted between the list and the read.
+                    Err(error) if error.api_error_code() == Some(SubsonicErrorCode::NotFound) => {
+                        continue;
+                    }
+                    Err(error) => return Err(source_error(error)),
+                };
+                playlists.push(playlist_record(full, rules.get(&entry.id)));
+            }
+            Ok(playlists)
+        }
     }
 }
 
@@ -247,9 +321,21 @@ pub(crate) async fn run<S: Source>(
     source: &S,
     progress: impl Fn(LoadProgress) + Send + Sync,
 ) -> Result<LoadReport, LoadError> {
+    run_cancellable(library, source, progress, None).await
+}
+
+/// Like [`run`], checking `cancel` between pages so shutdown does not wait.
+pub(crate) async fn run_cancellable<S: Source>(
+    library: &Library,
+    source: &S,
+    progress: impl Fn(LoadProgress) + Send + Sync,
+    cancel: Option<&AtomicBool>,
+) -> Result<LoadReport, LoadError> {
     let started = Instant::now();
+    check_cancel(cancel)?;
     begin_load(library)?;
 
+    check_cancel(cancel)?;
     let libraries = source.folders().await?;
     library.upsert_libraries(&libraries)?;
     progress(LoadProgress {
@@ -258,6 +344,7 @@ pub(crate) async fn run<S: Source>(
         total: Some(libraries.len() as u64),
     });
 
+    check_cancel(cancel)?;
     let artists = source.artists().await?;
     library.upsert_artists(&artists)?;
     mark_seen(
@@ -279,6 +366,7 @@ pub(crate) async fn run<S: Source>(
     for folder in &libraries {
         let mut offset = 0u32;
         loop {
+            check_cancel(cancel)?;
             let mut page = retry(|| source.albums(folder.id, offset, PAGE_SIZE)).await?;
             if page.is_empty() {
                 break;
@@ -311,6 +399,7 @@ pub(crate) async fn run<S: Source>(
     let mut songs_done = 0u64;
     let mut offset = 0u32;
     loop {
+        check_cancel(cancel)?;
         let page = retry(|| source.songs(offset, PAGE_SIZE)).await?;
         if page.songs.is_empty() {
             break;
@@ -367,6 +456,7 @@ pub(crate) async fn run<S: Source>(
         });
     }
 
+    check_cancel(cancel)?;
     let playlists = source.playlists().await?;
     library.replace_playlists(&playlists)?;
     progress(LoadProgress {
@@ -377,6 +467,7 @@ pub(crate) async fn run<S: Source>(
 
     // Reconciliation comes before the totals pass so the counts describe the
     // rows that are actually left. It only runs after every page arrived.
+    check_cancel(cancel)?;
     reconcile(library)?;
 
     let album_ids: Vec<String> = album_library.keys().cloned().collect();
@@ -395,6 +486,170 @@ pub(crate) async fn run<S: Source>(
         playlists: playlists.len(),
         elapsed: started.elapsed(),
     })
+}
+
+fn check_cancel(cancel: Option<&AtomicBool>) -> Result<(), LoadError> {
+    match cancel {
+        Some(flag) if flag.load(Ordering::Acquire) => Err(LoadError::Cancelled),
+        _ => Ok(()),
+    }
+}
+
+// ---- orchestration -------------------------------------------------------
+
+/// The mode label a load reports. `SyncKind` survives the wire rename in R4.
+pub(crate) fn kind_label(kind: SyncKind) -> &'static str {
+    match kind {
+        SyncKind::Full => "full",
+        SyncKind::Incremental => "incremental",
+    }
+}
+
+/// What a first connect should report: full until something was loaded.
+pub(crate) fn default_kind(ctx: &Ctx) -> SyncKind {
+    match ctx.loaded_at() {
+        Some(_) => SyncKind::Incremental,
+        None => SyncKind::Full,
+    }
+}
+
+/// Runs one session load for the connected server and publishes its progress.
+///
+/// Returns at once when a load is already running or one was cancelled. On
+/// success it records the load time and announces the finished library; on
+/// failure the previous rows stay and the error goes into [`SyncStatus`]'s
+/// slice.
+pub(crate) async fn session(ctx: &Arc<Ctx>, kind: SyncKind) -> Result<()> {
+    let session = ctx.require_session()?;
+    if ctx.load_cancel.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let source = RestSource::with_native(session.server.rest().clone(), session.server.native());
+    run_with_source(ctx, kind, &source).await
+}
+
+/// Like [`session`], with an injected source (the loader tests use this).
+pub(crate) async fn run_with_source<S: Source>(
+    ctx: &Arc<Ctx>,
+    kind: SyncKind,
+    source: &S,
+) -> Result<()> {
+    let Ok(_guard) = ctx.load_lock.try_lock() else {
+        return Ok(());
+    };
+    if ctx.load_cancel.load(Ordering::Acquire) || ctx.shutting_down.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let mode = kind_label(kind);
+    ctx.hub
+        .emit_library(LibraryEvent::SyncStarted { mode: mode.into() });
+    ctx.hub.update_library(|s| {
+        s.error = None;
+        s.sync = SyncStatus::Syncing {
+            phase: "libraries".into(),
+            done: 0,
+            total: None,
+            mode: mode.into(),
+        };
+    });
+
+    let throttle = Mutex::new((
+        Instant::now()
+            .checked_sub(PROGRESS_EVERY)
+            .unwrap_or_else(Instant::now),
+        None::<LoadPhase>,
+    ));
+    let progress = |p: LoadProgress| {
+        let name = phase_name(p.phase);
+        ctx.hub.update_library(|s| {
+            s.sync = SyncStatus::Syncing {
+                phase: name.into(),
+                done: p.done,
+                total: p.total,
+                mode: mode.into(),
+            };
+        });
+        let mut throttle = throttle.lock().unwrap_or_else(PoisonError::into_inner);
+        let phase_changed = throttle.1 != Some(p.phase);
+        if !phase_changed && throttle.0.elapsed() < PROGRESS_EVERY {
+            return;
+        }
+        throttle.0 = Instant::now();
+        throttle.1 = Some(p.phase);
+        drop(throttle);
+        ctx.hub.emit_library(LibraryEvent::SyncProgress {
+            phase: name.into(),
+            done: p.done,
+            total: p.total,
+        });
+    };
+
+    let result = run_cancellable(&ctx.library, source, progress, Some(&ctx.load_cancel)).await;
+    match result {
+        Ok(report) => {
+            if let Ok(now) = ctx.library.now() {
+                ctx.set_loaded_at(Some(now));
+            }
+            ctx.refresh_library_state();
+            ctx.hub.update_library(|s| {
+                s.sync = SyncStatus::Idle;
+                s.error = None;
+            });
+            ctx.hub.emit_library(LibraryEvent::SyncFinished {
+                ok: true,
+                mode: mode.into(),
+                songs: report.songs as u64,
+                albums: report.albums as u64,
+                pruned: 0,
+                error: None,
+            });
+            ctx.hub.emit_library(LibraryEvent::PlaylistsChanged);
+            Ok(())
+        }
+        Err(LoadError::Cancelled) => {
+            ctx.hub.update_library(|s| s.sync = SyncStatus::Idle);
+            Ok(())
+        }
+        Err(error) => {
+            let message = error.to_string();
+            ctx.refresh_library_state();
+            ctx.hub.update_library(|s| {
+                s.sync = SyncStatus::Idle;
+                s.error = Some(message.clone());
+            });
+            ctx.hub.emit_library(LibraryEvent::SyncFinished {
+                ok: false,
+                mode: mode.into(),
+                songs: 0,
+                albums: 0,
+                pruned: 0,
+                error: Some(message),
+            });
+            Err(error.into())
+        }
+    }
+}
+
+/// Refreshes just the playlist set, with smart rules, after a playlist write.
+pub(crate) async fn playlists(ctx: &Arc<Ctx>) -> Result<()> {
+    let session = ctx.require_session()?;
+    let source = RestSource::with_native(session.server.rest().clone(), session.server.native());
+    let playlists = source.playlists().await?;
+    ctx.library.replace_playlists(&playlists)?;
+    ctx.refresh_library_state();
+    ctx.hub.emit_library(LibraryEvent::PlaylistsChanged);
+    Ok(())
+}
+
+fn phase_name(phase: LoadPhase) -> &'static str {
+    match phase {
+        LoadPhase::Folders => "libraries",
+        LoadPhase::Artists => "artists",
+        LoadPhase::Albums => "albums",
+        LoadPhase::Songs => "songs",
+        LoadPhase::Playlists => "playlists",
+        LoadPhase::Totals => "totals",
+    }
 }
 
 /// Attempts one page up to [`ATTEMPTS`] times for retryable errors only.
@@ -627,7 +882,10 @@ fn song_record(song: &Child) -> SongRecord {
     }
 }
 
-fn playlist_record(playlist: PlaylistWithSongs) -> PlaylistRecord {
+fn playlist_record(
+    playlist: PlaylistWithSongs,
+    rules: Option<&serde_json::Value>,
+) -> PlaylistRecord {
     PlaylistRecord {
         id: playlist.id,
         name: playlist.name,
@@ -637,9 +895,8 @@ fn playlist_record(playlist: PlaylistWithSongs) -> PlaylistRecord {
         created_at: playlist.created,
         updated_at: playlist.changed,
         song_ids: playlist.entry.into_iter().map(|song| song.id).collect(),
-        // The native `/api` rules join lands with R2/R3.
-        smart: false,
-        rules: None,
+        smart: rules.is_some(),
+        rules: rules.map(|rules| rules.to_string()),
     }
 }
 
@@ -694,6 +951,9 @@ mod tests {
     use ndp_library::{AlbumRow, AlbumSort, ItemFilter, LibraryFilter, SongRow, SongSort};
     use ndp_navidrome::opensubsonic::Auth;
 
+    use crate::events::Event;
+    use crate::test_support::Harness;
+
     use super::*;
 
     // ---- a scriptable source ---------------------------------------------
@@ -743,68 +1003,76 @@ mod tests {
     }
 
     impl Source for FakeSource {
-        async fn folders(&self) -> Result<Vec<LibraryRecord>, LoadError> {
-            Ok(self.folders.clone())
+        fn folders(&self) -> impl Future<Output = Result<Vec<LibraryRecord>, LoadError>> + Send {
+            async move { Ok(self.folders.clone()) }
         }
 
-        async fn artists(&self) -> Result<Vec<ArtistRecord>, LoadError> {
-            Ok(self.artists.clone())
+        fn artists(&self) -> impl Future<Output = Result<Vec<ArtistRecord>, LoadError>> + Send {
+            async move { Ok(self.artists.clone()) }
         }
 
-        async fn albums(
+        fn albums(
             &self,
             folder_id: i64,
             offset: u32,
             _limit: u32,
-        ) -> Result<Vec<AlbumRecord>, LoadError> {
-            self.album_calls.fetch_add(1, Ordering::SeqCst);
-            let albums = self
-                .albums
-                .get(&folder_id)
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            let start = offset as usize;
-            if start >= albums.len() {
-                return Ok(Vec::new());
+        ) -> impl Future<Output = Result<Vec<AlbumRecord>, LoadError>> + Send {
+            async move {
+                self.album_calls.fetch_add(1, Ordering::SeqCst);
+                let albums = self
+                    .albums
+                    .get(&folder_id)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                let start = offset as usize;
+                if start >= albums.len() {
+                    return Ok(Vec::new());
+                }
+                let end = (start + self.album_page).min(albums.len());
+                Ok(albums[start..end].to_vec())
             }
-            let end = (start + self.album_page).min(albums.len());
-            Ok(albums[start..end].to_vec())
         }
 
-        async fn songs(&self, offset: u32, _limit: u32) -> Result<SongPage, LoadError> {
-            self.song_calls.fetch_add(1, Ordering::SeqCst);
-            if let Some((message, retryable)) = self.song_failures.lock().unwrap().pop_front() {
-                return Err(LoadError::Source { message, retryable });
-            }
-            let songs = self.songs.lock().unwrap();
-            if *self.repeat_songs.lock().unwrap() {
-                return Ok(SongPage {
-                    songs: songs.clone(),
+        fn songs(
+            &self,
+            offset: u32,
+            _limit: u32,
+        ) -> impl Future<Output = Result<SongPage, LoadError>> + Send {
+            async move {
+                self.song_calls.fetch_add(1, Ordering::SeqCst);
+                if let Some((message, retryable)) = self.song_failures.lock().unwrap().pop_front() {
+                    return Err(LoadError::Source { message, retryable });
+                }
+                let songs = self.songs.lock().unwrap();
+                if *self.repeat_songs.lock().unwrap() {
+                    return Ok(SongPage {
+                        songs: songs.clone(),
+                        total: Some(songs.len() as u64),
+                    });
+                }
+                let start = offset as usize;
+                if start >= songs.len() {
+                    return Ok(SongPage {
+                        songs: Vec::new(),
+                        total: Some(songs.len() as u64),
+                    });
+                }
+                let size = self
+                    .song_page_sizes
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or(self.song_page);
+                let end = (start + size).min(songs.len());
+                Ok(SongPage {
+                    songs: songs[start..end].to_vec(),
                     total: Some(songs.len() as u64),
-                });
+                })
             }
-            let start = offset as usize;
-            if start >= songs.len() {
-                return Ok(SongPage {
-                    songs: Vec::new(),
-                    total: Some(songs.len() as u64),
-                });
-            }
-            let size = self
-                .song_page_sizes
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or(self.song_page);
-            let end = (start + size).min(songs.len());
-            Ok(SongPage {
-                songs: songs[start..end].to_vec(),
-                total: Some(songs.len() as u64),
-            })
         }
 
-        async fn playlists(&self) -> Result<Vec<PlaylistRecord>, LoadError> {
-            Ok(self.playlists.clone())
+        fn playlists(&self) -> impl Future<Output = Result<Vec<PlaylistRecord>, LoadError>> + Send {
+            async move { Ok(self.playlists.clone()) }
         }
     }
 
@@ -1155,6 +1423,121 @@ mod tests {
         assert!(matches!(error, LoadError::Source { .. }), "{error:?}");
         assert_eq!(source.song_calls(), ATTEMPTS as usize, "attempts exhausted");
         assert!(library.song("old").unwrap().is_some(), "old song kept");
+    }
+
+    #[tokio::test]
+    async fn cancelling_between_pages_stops_the_walk() {
+        let library = Library::session().unwrap();
+        seed_old(&library);
+        let source = sample_source();
+        let cancel = AtomicBool::new(true);
+
+        let error = run_cancellable(&library, &source, |_| {}, Some(&cancel))
+            .await
+            .expect_err("cancelled");
+
+        assert!(matches!(error, LoadError::Cancelled), "{error:?}");
+        assert_eq!(source.song_calls(), 0, "no page was requested");
+        assert!(library.song("old").unwrap().is_some(), "old rows kept");
+    }
+
+    // ---- orchestration ----------------------------------------------------
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_successful_session_records_counts_and_the_load_time() {
+        let mut h = Harness::new(false);
+        let source = sample_source();
+
+        run_with_source(&h.ctx, SyncKind::Full, &source)
+            .await
+            .expect("load");
+
+        let state = h.ctx.hub.library();
+        assert_eq!(state.counts.songs, 5);
+        assert_eq!(state.counts.albums, 3);
+        assert_eq!(state.counts.artists, 2);
+        assert_eq!(state.counts.playlists, 1);
+        assert!(state.last_synced.is_some(), "load time recorded");
+        assert!(state.error.is_none());
+        assert!(matches!(state.sync, SyncStatus::Idle));
+        assert_eq!(h.ctx.loaded_at(), state.last_synced);
+
+        let events: Vec<Event> = h.drain();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::Library(LibraryEvent::SyncStarted { mode }) if mode == "full"
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::Library(LibraryEvent::SyncFinished {
+                ok: true,
+                mode,
+                songs: 5,
+                albums: 3,
+                pruned: 0,
+                ..
+            }) if mode == "full"
+        )));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::Library(LibraryEvent::PlaylistsChanged)))
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_session_keeps_the_old_rows_and_sets_the_error() {
+        let mut h = Harness::new(false);
+        seed_old(&h.ctx.library);
+        let source = sample_source();
+        {
+            let mut failures = source.song_failures.lock().unwrap();
+            for _ in 0..ATTEMPTS {
+                failures.push_back(("connection refused".into(), true));
+            }
+        }
+
+        let error = run_with_source(&h.ctx, SyncKind::Incremental, &source)
+            .await
+            .expect_err("failed load");
+
+        assert_eq!(error.kind(), crate::ErrorKind::Network);
+        let state = h.ctx.hub.library();
+        assert!(state.error.is_some(), "error in the slice");
+        assert!(state.last_synced.is_none(), "no load time on failure");
+        assert!(matches!(state.sync, SyncStatus::Idle));
+        assert_eq!(
+            h.ctx.library.song("old").unwrap().map(|song| song.id),
+            Some("old".into()),
+            "old row kept"
+        );
+
+        let events: Vec<Event> = h.drain();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::Library(LibraryEvent::SyncFinished {
+                ok: false,
+                mode,
+                ..
+            }) if mode == "incremental"
+        )));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_second_load_returns_at_once_while_one_is_running() {
+        let h = Harness::new(false);
+        let source = sample_source();
+        let _guard = h.ctx.load_lock.try_lock().expect("free");
+
+        run_with_source(&h.ctx, SyncKind::Full, &source)
+            .await
+            .expect("no-op");
+
+        assert!(h.ctx.loaded_at().is_none());
+        assert_eq!(
+            h.ctx.library.counts(&LibraryFilter::all()).unwrap().songs,
+            0
+        );
     }
 
     // ---- fixture (Docker) -------------------------------------------------

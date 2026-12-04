@@ -19,7 +19,7 @@ pub use db::{Library, OutboxEntry, outbox_kind};
 pub use error::{Error, Result, SourceError};
 pub use model::{
     AlbumFingerprint, AlbumRecord, AlbumRow, ArtistRecord, ArtistRow, Counts, Facet, LibraryRecord,
-    PlaylistRecord, PlaylistRow, SongRecord, SongRow,
+    PlaylistRecord, PlaylistRow, SongFlags, SongRecord, SongRow,
 };
 pub use query::{AlbumSort, AlbumSortKey, ItemFilter, LibraryFilter, SongSort, SongSortKey};
 pub use search::{SearchKind, SearchResults, fts_query};
