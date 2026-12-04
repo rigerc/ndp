@@ -46,6 +46,12 @@ places. This plan follows the workspace.
 4. **The product name is Segue.** The mockups and brand kit use it, but
    `project.json` still says "Navidrome Desktop Player". Package 1.2 updates
    `project.json`, and every view reads the name from there.
+5. **There is no local library copy.** The supplied plan kept the catalog on
+   disk for offline use and smart previews. Segue reads it from the server into
+   an in-memory session catalog instead, so there is no sync, prune, outbox or
+   offline mode. Smart previews still run locally against that session copy.
+   Package 2.3 and [the decision record](decisions/session-library.md) carry
+   the details.
 
 ## Screens to build
 
@@ -73,7 +79,7 @@ Details from the mockups that each view must keep:
 
 - The top bar breadcrumb starts with the library filter (**All libraries**), so
   multiple libraries live there.
-- The sidebar shows Navidrome sync status at the bottom and lists smart
+- The sidebar shows the library's loading status at the bottom and lists smart
   playlists, including ones saved in this session.
 - The queue panel appears only on Home and Now Playing. It shows **After this
   album** when a source continues the queue.
@@ -108,7 +114,7 @@ pub enum Command {
     Player(PlayerCommand),             // play, pause, toggle, next, previous, seek, volume, mode
     Queue(QueueCommand),               // add next or last, remove, move, replace from a source
     Song(SongCommand),                 // love, rate
-    Library(LibraryCommand),           // sync now, set library filter
+    Library(LibraryCommand),           // reload, set library filter
     Playlist(PlaylistCommand),         // create, update, delete, export .nsp
     Output(OutputCommand),             // select device
     Remote(RemoteCommand),             // enable, new pairing code, revoke device
@@ -193,7 +199,7 @@ the mockups.
 | --- | --- | --- | --- | --- |
 | 2.1 | Navidrome clients and capability probe | `navidrome` | L | 1.3 |
 | 2.2 | Accounts and credentials | `platform`, `core` | M | 2.1 |
-| 2.3 | Library schema and sync | `library` | L | 2.1 |
+| 2.3 | Session library and loader | `library`, `core`, `navidrome` | L | 2.1 |
 | 2.4 | Search | `library` | M | 2.3 |
 | 2.5 | Audio engine | `audio` | XL | — |
 | 2.6 | Queue and playback controller | `core` | L | 2.5 |
@@ -204,9 +210,10 @@ the mockups.
 
 **2.1 Navidrome clients.** Three clients behind one `Server` type:
 
-- `subsonic`: wraps `opensubsonic` for `/rest`. Authenticates with `apiKey`
-  when the server lists the extension, otherwise with a salted token. Sends
-  credentials by POST when `formPost` is listed.
+- `subsonic`: wraps the `opensubsonic` crate for `/rest`. Authenticates with
+  `apiKey` when the account has a key and the server lists the extension,
+  otherwise with a salted token. Servers that only accept POST are out of
+  scope; Navidrome accepts GET.
 - `native`: `/api` behind a `NativeApi` trait with back-off. Each call returns
   `Unavailable` instead of an error the app must handle, so a server change
   turns off a feature.
@@ -229,34 +236,32 @@ question in the architecture plan: test whether a grant secret authenticates
 *Done when* the app restarts without asking for a password on all three
 systems.
 
-**2.3 Library schema and sync.** Migrations with `rusqlite_migration`:
-`libraries`, `artists`, `albums`, `songs` (including suffix, bit depth, sample
-rate, bitrate, ReplayGain, play count, rating, starred and `updated_at`),
-`playlists`, `playlist_songs`, `sync_state`, `artwork_cache`. A full sync reads
-albums with `getAlbumList2` and songs with one bulk listing: `/api/song` pages
-when the native API is available, otherwise `search3` with an empty query. It
-never calls `getAlbum` once per album, which cost 14,635 requests on a
-97,000-song library. Later syncs ask `getScanStatus` first and do nothing when
-`lastScan` is unchanged. When it moved, they read the album list, call
-`getAlbum` only for albums whose `songCount`, `duration` or `coverArt` changed,
-and read retagged songs through `/api/song` from the newest `updatedAt`. Pages
-pause 20 ms and carry a resume cursor in `sync_state`; only a complete pass may
-prune, and a failed walk backs off instead of retrying on the 15-minute tick.
-The measurements and the comparison with six existing players are in
-[the decision record](decisions/library-scan.md). Sync reports progress to the
-`Library` slice, which drives the sidebar status. Artwork goes to a disk cache
-keyed by cover ID and size, decoded with `image`.
-*Done when* the fixture syncs in under 5 seconds, a 100,000-song library syncs
-in under 200 requests, a second sync with an unchanged `lastScan` makes one
-request, a tag change on the server appears after an incremental sync, and a
-removed file disappears after a full scan.
+**2.3 Session library and loader.** The catalog lives in an in-memory SQLite
+database for the length of a session; nothing is written to disk. A load reads
+folders and artists, `getAlbumList2` pages of 500 for albums, `search3` with an
+empty query, 500 a page, for songs, then playlists. Song tags come from
+`genres`, `moods` and `displayComposer`, so smart rules on genre, mood and
+composer work without the native listing. Each page lands as it arrives and
+fills the sidebar; a reload upserts and then drops rows the server no longer
+has, in one final transaction, so the screen never blanks. A load runs when
+the account connects and when the user asks for one; there is no refresh
+timer. There is no delta, prune, cursor, watermark, outbox or 15-minute tick.
+About 230 requests for 97,000 songs, and the `/rest` calls move to the
+`opensubsonic` crate. The architecture, the crate evaluation and the phases
+are in [the decision record](decisions/session-library.md). Artwork goes to a
+disk cache keyed by cover ID and size, decoded with `image`, capped and
+cleared at startup.
+*Done when* a 100,000-song server fills a fresh session in under 30 seconds
+and under 400 MB, first rows appear while later pages load, a reload never
+shows an empty library, no `library.sqlite3` is created, and launching without
+a server shows Connect instead of a stale catalog.
 
 **2.4 Search.** An FTS5 table over title, artist, album and genre, updated by
 triggers. The search palette queries FTS5 for prefix matches, ranks the top
 results with `nucleo`, and groups them as Songs, Albums, Artists and
 Playlists. Every query takes the library filter.
 *Done when* a query returns in under 20 ms on a generated 100,000-song
-database, and search works with the network off.
+database, and search only reads the session catalog.
 
 **2.5 Audio engine.** Threads, not async:
 
@@ -316,12 +321,12 @@ URL.
 controls.
 
 **2.10 Scrobbling.** Send `scrobble` with `submission=false` when a track
-starts and `true` after half its length or four minutes. Queue scrobbles in
-SQLite while offline and send them in order later.
-*Done when* plays made offline appear in Navidrome after reconnecting.
+starts and `true` after half its length or four minutes. A submission is one
+call from a background task; there is no offline queue.
+*Done when* a finished track appears in Navidrome's play history.
 
-**Exit:** an album plays gapless on all three systems, and search answers with
-the network off.
+**Exit:** an album plays gapless on all three systems, and search works from
+the session catalog.
 
 ## Phase 3: Navidrome depth
 
@@ -337,21 +342,25 @@ the network off.
 | 3.8 | Save and export | `navidrome`, `core` | M | 3.5 |
 | 3.9 | Settings: account, libraries, output, ReplayGain | `app` | M | 2.2 |
 
-**3.1 Ratings, loves and play counts.** Write to SQLite first so the view
-updates at once, then call `star`, `unstar` and `setRating`. Failed writes stay
-in an outbox and retry, like scrobbles. The love button and the five-star
-group on Now Playing come from the mockup.
+**3.1 Ratings, loves and play counts.** Update the session row first so the
+view changes at once, then call `star`, `unstar` and `setRating`. A failed
+write puts the old value back and shows the error; there is no retry queue.
+Play counts move when the scrobble is submitted and are corrected by the next
+load. The love button and the five-star group on Now Playing come from the
+mockup.
 
-**3.2 Playlists.** Sync regular playlists, show them in the sidebar, and add
-"Add to playlist" to song and album menus.
+**3.2 Playlists.** Load regular playlists, show them in the sidebar, and add
+"Add to playlist" to song and album menus. Create, update and delete call
+`/rest`; after a change, reload the playlist list.
 
 **3.3 Synced lyrics.** `getLyricsBySongId` when listed, otherwise
 `getLyrics`. The current line follows the playhead anchor. Show "Lyrics are
 unavailable for this track." when there are none, as the mockup does.
 
 **3.4 Multiple libraries.** The breadcrumb's **All libraries** opens a picker.
-The filter applies to every list, search and smart playlist preview, and is
-kept in settings.
+The loader scopes `getArtists`, `getAlbumList2` and `search3` with
+`musicFolderId`; the filter also applies to lists, search and smart playlist
+preview, and is kept in settings.
 
 **3.5 Smart playlist model.** Implement `Criteria`, `Expr`, `Field` and `Op`
 from the architecture plan, with hand-written serde for Navidrome's
@@ -496,7 +505,7 @@ recovers after Wi-Fi drops.
 | # | Package | Crates | Size |
 | --- | --- | --- | --- |
 | 5.1 | Smart playlist editing on the phone | `remote`, `android` | M |
-| 5.2 | Offline downloads | `library`, `audio`, `app` | L |
+| 5.2 | ~~Offline downloads~~ (dropped) | — | — |
 | 5.3 | Mini player window | `app` | M |
 | 5.4 | Real waveform peaks | `audio`, `library` | M |
 | 5.5 | Signed installers and auto-update | CI, `tool/` | L |
@@ -504,8 +513,8 @@ recovers after Wi-Fi drops.
 
 - **5.1** adds `POST` and `PUT /playlists` with rules to the remote API and
   reuses the desktop's field catalog through `GET /capabilities`.
-- **5.2** pins albums and playlists for offline play, with a size limit and
-  eviction.
+- **5.2** **Dropped**: the library is a session cache, so there is nothing to
+  pin for offline play. The package is removed from the phase.
 - **5.3** is a small always-on-top window with cover, transport and seek.
 - **5.4** computes peaks while a track plays, caches them by song ID, and
   replaces the seeded bars.
@@ -532,9 +541,9 @@ nothing and can start at any time.
 | --- | --- |
 | `smart` | Unit and round-trip tests, a `cargo-fuzz` target, operator parity tests against the fixture |
 | `navidrome` | `wiremock` unit tests; integration tests against the Docker fixture on two Navidrome versions |
-| `library` | Migration tests from every past schema; sync tests against the fixture; a generated 100,000-song database for timing |
+| `library` | In-memory schema; query and smart-preview parity with the generated 100,000-song database; no file written |
+| `core` | Property tests over random command sequences; loader paging, retry, stall and reconciliation tests |
 | `audio` | Null output in CI; gapless frame comparison; seek accuracy; rate-change tests |
-| `core` | Property tests over random command sequences |
 | `remote` | Handler tests with `axum::Router` and a fake core; pairing proof and rate-limit tests; spec drift test |
 | `app` and `ui` | GPUI tests with `run_until_parked`; gallery screenshots compared by eye per release |
 | Android | Widget tests with a fake client; an integration test against a headless desktop |
@@ -548,12 +557,15 @@ separate CI job because they need Docker.
 | --- | --- | --- |
 | Rename to Segue in `project.json`, the binary and the Android label? | 1.2 | Yes |
 | Does an API v1 grant authenticate `/rest` and `/api`? | 2.2 | Test it in 2.2; keep separate credentials until it does |
-| Walk albums one by one or read the library in bulk pages? | 2.3 | Decided: bulk pages plus delta refresh ([record](decisions/library-scan.md)) |
+| Keep a local library or read it from the server each session? | 2.3 | Decided: session-only in-memory catalog ([record](decisions/session-library.md)) |
+| Where does the artwork cache live? | 2.3 | Decided: disk cache, capped and cleared at startup ([record](decisions/session-library.md)) |
+| Refresh the library on a timer? | 2.3 | Decided: no; connect, manual Refresh, and after own changes |
+| Keep smart playlist editing? | 3.7 | Decided: yes; rules through Navidrome's `/api`, preview over the session catalog ([record](decisions/session-library.md)) |
 | Linux: support X11 as well as Wayland? | 2.9 | Both, since `gpui-kit` builds X11 by default |
 | `audio_service` or native Kotlin for the media session? | 4.8 | Decided: `audio_service` plus a silent clip ([record](decisions/android-media-session.md)) |
 | `gpui-pre` or `gpui-fast`? | 2.8 | Decided on Linux: `gpui-pre` ([record](decisions/gpui-engine.md)); macOS and Windows still to measure |
 | Linux package: AppImage, Flatpak or both? | 5.5 | Decided: AppImage and `.deb` |
-| When do offline downloads (5.2) come back? | — | Deferred on 4 Dec 2026 |
+| When do offline downloads (5.2) come back? | — | Not planned: there is no local library |
 
 ## Release cadence
 

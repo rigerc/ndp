@@ -1,6 +1,7 @@
 # Library scanning: bulk pages and delta refreshes
 
-Status: decided and implemented in package 2.3.
+Status: superseded by [session library](session-library.md). Kept for the
+measurements and the Navidrome 0.64.2 evidence.
 
 ## Decision
 
