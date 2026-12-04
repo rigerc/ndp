@@ -194,24 +194,28 @@ Navidrome /api   ──native (playlists)───┤
 1. `getMusicFolders` → libraries.
 2. `getArtists` once, unscoped. Artists carry no library id; the views scope
    them through their albums and songs.
-3. `getAlbumList2(alphabeticalByName)`, 500 a page, once per selected folder,
-   so every album row carries the right `library_id`.
-4. `search3("")`, 500 a page, `artistCount=0`, `albumCount=0` → songs. One
-   unscoped pass when every folder is selected; one pass per folder when the
-   account is scoped to a subset. Each song takes its `library_id` from its
-   album, which step 3 already wrote. Tags come from `genres`, `moods` and
-   `displayComposer`, so smart rules on genre, mood and composer work without
-   the native listing. This needs an OpenSubsonic server that answers an empty
-   query with the whole library, as Navidrome does; a plain Subsonic server
-   without it cannot be read in bulk and is out of scope for now.
+3. `getAlbumList2(alphabeticalByName)`, 500 a page, once per folder the account
+   can see, so every album row carries the right `library_id`. The library
+   filter is applied locally, never by narrowing the load: it can change
+   without a reload and survives account switches.
+4. `search3("")`, 500 a page, `artistCount=0`, `albumCount=0` → songs, one
+   unscoped pass. Each song takes its `library_id` from its album, which step 3
+   already wrote; a song whose album is missing from the list is logged and
+   skipped rather than guessed into library 1. Tags come from `genres`,
+   `moods` and `displayComposer`, so smart rules on genre, mood and composer
+   work without the native listing. This needs an OpenSubsonic server that
+   answers an empty query with the whole library, as Navidrome does; a plain
+   Subsonic server without it cannot be read in bulk and is out of scope for
+   now.
 5. `getPlaylists`, then `getPlaylist` per playlist → playlists and entries.
 6. `/api/playlist` when the native API answers → `smart` flag and rules.
 7. One SQL pass to fill album `size` and recompute `song_count`/`duration`, as
    today's `refresh_album_totals` does.
 
 Each page is upserted as it arrives, so the sidebar counts and the first rows
-appear while later pages are still loading. On a failure the load stops, keeps
-what arrived, and reports the error with a Retry action.
+appear while later pages are still loading. Counts are refreshed at most once a
+second, because `counts()` is four full scans. On a failure the load stops,
+keeps what arrived, and reports the error with a Retry action.
 
 Request budget for 97,574 songs and 14,635 albums in two folders:
 
@@ -225,10 +229,8 @@ Request budget for 97,574 songs and 14,635 albums in two folders:
 | smart rules | 1 |
 | **total** | **~260 + playlists** |
 
-A subset of folders means `search3` per folder instead of one pass; two
-folders then cost about 450 requests. That is still more than 50× fewer than
-the 14,900 requests the first implementation made, and close to Sonora's
-shape.
+That is more than 50× fewer than the 14,900 requests the first implementation
+made, and close to Sonora's shape.
 
 ### Refresh
 
@@ -295,6 +297,50 @@ Schema and `rusqlite` stay, because the session catalog is SQL. `rusqlite_migrat
 can go too: with no old files to upgrade, the schema is created once from a
 single `schema.sql`.
 
+## Resolutions from the impact map
+
+The detailed file map raised ten conflicts between the plan and the code. They
+are settled here, not left to the implementer:
+
+1. **Load every folder, filter locally.** The library filter is a runtime
+   setting and can change without a load; narrowing the load would force
+   reloads and leak folder ids across accounts. Albums are paged per folder
+   (for `library_id`), songs once unscoped. The budget is ~260 for two folders
+   regardless of the filter.
+2. **Keep the `missing` column.** About twenty predicates and the
+   `smart_songs` view read `missing = 0`. The column stays, every loaded row
+   is written with `missing = 0`, and reconciliation deletes rows the server
+   no longer has instead of marking them. This keeps the schema and the views
+   unchanged.
+3. **Clear the library in place on sign-out.** `Ctx`, the artwork cache, the
+   UI and the remote all hold the same `Arc<Library>`; swapping it would touch
+   dozens of call sites. Add `Library::clear()` and call it from sign-out.
+4. **The loader uses `opensubsonic` from the start.** The hand-written client
+   has no `getArtists` and its songs carry no `moods`/`displayComposer`, so a
+   loader written against it would lose artists and mood rules. R1 builds the
+   loader on the crate; R3 swaps the remaining calls (covers, stream, writes).
+   The two clients coexist until then.
+5. **Keep the wire shape through R2.** `lastSynced`, `outboxPending` and the
+   current `SyncStatus` stay in the remote JSON (mapped from `loaded_at`, with
+   `outboxPending` always 0) until R4 renames them and regenerates
+   `crates/remote/openapi.json` and the Dart client together. No mid-refactor
+   phone break.
+6. **Artwork gets a `clear()`.** The index lives in the session database while
+   files persist, so startup must remove the cache directory and truncate the
+   table; otherwise the size cap is not enforced across runs.
+7. **Counts are throttled.** The loader refreshes the sidebar state at most
+   once a second and once at the end; progress events stay per page.
+8. **Rollback restores timestamps.** Rating and love write-through snapshots
+   `(rating, rated_at, loved, loved_at)` and restores all four if the server
+   refuses, not just the visible value.
+9. **Reconciliation is one transaction first.** If it blocks reads for more
+   than ~100 ms on 100,000 songs, it moves to batched deletes; the in-memory
+   case is measured before adding a generation column.
+10. **Order is storage → loader → core → delete → crate swap → wire.** The
+    old engine keeps compiling while `load.rs` is added, so each step leaves
+    the workspace green. R1 is storage plus the loader; R2 wires it in and
+    removes the engine; R3 finishes the crate swap; R4 renames the wire.
+
 ## Phases
 
 Sizes follow the implementation plan: S under a day, M a few days, L a week.
@@ -314,45 +360,58 @@ right library id on 0.65.0 and 0.64.2. A notes file records the methods and the
 gaps (no native API, no `formPost`, one `musicFolderId` per request, no
 `lastScan` in `ScanStatus`).
 
-### R1 — Session library (M)
+### R1 — Session library and loader (M)
 
-- `Library::session()` opens `:memory:` and creates the schema from one file.
-- Remove file opening, reader pool, WAL, `sync_state`, `outbox`, prune and
-  fingerprint methods.
-- Delete `library/src/sync.rs` and its tests.
-- Add `core/src/load.rs` with the paged loader, page retries, stall detection
-  (an all-seen page stops the walk), per-folder album pages, the album join
-  that fills `songs.library_id`, and end-of-load reconciliation.
-- Keep `upsert_*`, queries, FTS, smart SQL, artwork.
+**R1a, storage.** `Library::session()` opens `:memory:` and creates the schema
+from one `schema.sql`; the `rusqlite_migration` dependency goes. Remove
+`open(path)`, `default_path`, the reader pool and the WAL argument; `read()`
+takes the one writer mutex. Keep `sync_state`, the outbox and `sync.rs`
+compiling for now so the old engine still runs against the session database.
+Add `Library::clear()` and `ArtworkCache::clear()`. Rewrite the library tests
+that used a file or migrations; keep `missing` columns and their predicates.
+
+**R1b, loader.** Add `core/src/load.rs` against the `opensubsonic` client:
+folders, `getArtists`, `getAlbumList2` per folder, one unscoped `search3`,
+playlists, `/api` rules, the album→library join and the final totals pass.
+Three attempts per page with 250 ms × attempt; an empty page ends the walk and
+an all-seen page stops it. Each page is upserted as it arrives; counts refresh
+at most once a second. Reconciliation runs after a complete walk and deletes
+rows the server no longer has. No delta, watermark, cursor or prune.
 
 *Done when* a fixture load fills the same counts as today, a second load into
-the same DB replaces rows without a blank screen, and no `library.sqlite3` is
-created anywhere.
+the same DB replaces rows without a blank screen, no `library.sqlite3` is
+created anywhere, and the loader tests cover an empty page, a stalled page, a
+retried page and a deleted row.
 
 ### R2 — Core rewiring (M)
 
-- `Ctx` holds the session library and a `loading` flag; there is no `Syncer`.
-- Connect and account switch start a load; sign-out drops the library.
-- `SyncKind` becomes `LoadKind::{Initial, Refresh}`; sidebar phases are
-  `folders → artists → albums → songs → playlists → ready`.
-- Delete the outbox worker; writes call the server and roll back on failure.
-- Scrobbles send directly; `record_play` is a session-row update.
-- Playlist commands reload playlists instead of calling `refresh_playlists`
-  through the old syncer.
+- `Ctx` holds the session library and a `loading` flag; there is no `Syncer`
+  and no outbox worker.
+- Connect and account switch start a load; sign-out calls `Library::clear()`.
+- `SyncKind` becomes `LoadKind::{Initial, Refresh}` internally; the remote JSON
+  keeps its current field names until R4.
+- Writes call the server and roll back on failure, timestamps included;
+  scrobbles send directly and `record_play` is a session-row update.
+- Delete `sync.rs`, `catalog.rs` and `outbox.rs` from core, and delete the
+  sync-only methods and tests from `library` (`sync.rs`, `state_*`,
+  outbox, prune, fingerprints, `upsert_songs_keep_tags`).
+- Playlist commands reload playlists through `load::playlists`.
 
 *Done when* the app starts with no server and shows Connect, connecting loads
-the library progressively, and a failed write shows an error and leaves the
-old value.
+the library progressively, a failed write shows an error and restores the old
+value, signing out empties the catalog, and `cargo test --workspace` is green.
 
 ### R3 — opensubsonic swap (M, can run beside R2)
 
-- Replace `Server::subsonic()` with a thin wrapper around
+The loader already uses the crate from R1. This phase moves the rest:
+
+- Replace the remaining `Server::subsonic()` calls (covers, lyrics, stream,
+  scrobble, stars, ratings, queue, playlist CRUD) with a thin wrapper around
   `opensubsonic::Client`.
 - Map `opensubsonic::Error` into `CoreError`/`ndp_navidrome::Error`.
 - Rebuild the client with `Auth::api_key` when the account has a key and the
   server lists `apiKeyAuthentication`; otherwise `Auth::token`.
 - Pass our shared `reqwest::Client` through `with_http_client`.
-- Port covers, lyrics, stream URL, scrobble, stars, ratings, queue.
 - Delete the old client, wire types and tests; add mapping tests against the
   fixture's JSON.
 - Keep `native.rs` for `/api/playlist`.
@@ -360,15 +419,19 @@ old value.
 *Done when* the fixture e2e passes on 0.65.0 and 0.64.2 with only the crate for
 `/rest`, and an account with an API key authenticates.
 
-### R4 — UI and remote (S–M)
+### R4 — UI, wire and remote (S–M)
 
 - "Syncing" becomes "Loading"; "Last synced" becomes "Loaded".
 - Remove offline copy, offline banners and outbox mentions.
+- Rename `lastSynced`→`loadedAt`, remove `outboxPending`, reshape
+  `SyncStatus`; regenerate `crates/remote/openapi.json` and the Android client
+  in the same change, and update the phone's parse and UI.
 - Empty and error states: no library until the first load finishes.
 - The remote answers "library not loaded" instead of serving an empty catalog.
 
-*Done when* every screen renders from a fresh session and the phone remote
-browses after the desktop finishes loading.
+*Done when* every screen renders from a fresh session, the phone browses after
+the desktop finishes loading, and the committed OpenAPI and Dart model match
+the server.
 
 ### R5 — Docs, tests, measurements (S)
 

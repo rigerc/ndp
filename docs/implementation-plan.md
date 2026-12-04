@@ -238,18 +238,19 @@ systems.
 
 **2.3 Session library and loader.** The catalog lives in an in-memory SQLite
 database for the length of a session; nothing is written to disk. A load reads
-folders and artists, pages `getAlbumList2` 500 at a time per selected folder so
-every album carries its library id, then reads songs with `search3` and an
-empty query, 500 a page; each song takes its library id from its album. Song
-tags come from `genres`, `moods` and `displayComposer`, so smart rules on
-genre, mood and composer work without the native listing. Each page lands as
-it arrives and fills the sidebar; a reload upserts and then drops rows the
-server no longer has, in one final transaction, so the screen never blanks. A
-load runs when the account connects and when the user asks for one; there is
-no refresh timer. There is no delta, prune, cursor, watermark, outbox or
-15-minute tick. About 260 requests for 97,000 songs in two folders, and the
-`/rest` calls move to the `opensubsonic` crate. The architecture, the crate
-evaluation, the comparison with other clients and the phases are in
+folders and artists, pages `getAlbumList2` 500 at a time for every folder the
+account can see so each album carries its library id, then reads songs with
+one unscoped `search3` and an empty query, 500 a page; each song takes its
+library id from its album. The library filter is a local SQL filter, never a
+narrower load. Song tags come from `genres`, `moods` and `displayComposer`, so
+smart rules on genre, mood and composer work without the native listing. Each
+page lands as it arrives and fills the sidebar; a reload upserts and then
+drops rows the server no longer has, in one final transaction, so the screen
+never blanks. A load runs when the account connects and when the user asks for
+one; there is no refresh timer. There is no delta, prune, cursor, watermark,
+outbox or 15-minute tick. About 260 requests for 97,000 songs in two folders,
+and the `/rest` calls move to the `opensubsonic` crate. The architecture, the
+crate evaluation, the comparison with other clients and the phases are in
 [the decision record](decisions/session-library.md). Artwork goes to a disk
 cache keyed by cover ID and size, decoded with `image`, capped and cleared at
 startup.
@@ -361,10 +362,10 @@ and reload the playlist list after a change.
 unavailable for this track." when there are none, as the mockup does.
 
 **3.4 Multiple libraries.** The breadcrumb's **All libraries** opens a picker.
-The loader pages albums per selected folder so each album carries its library
-id, reads artists once, and reads songs unscoped when all folders are selected
-(per folder for a subset). The filter also applies to lists, search and smart
-playlist preview, and is kept in settings.
+The loader always reads every folder (albums per folder so each carries its
+library id, songs unscoped) and the picker filters the session catalog
+locally; it never narrows the load. The filter also applies to lists, search
+and smart playlist preview, and is kept in settings.
 
 **3.5 Smart playlist model.** Implement `Criteria`, `Expr`, `Field` and `Op`
 from the architecture plan, with hand-written serde for Navidrome's
