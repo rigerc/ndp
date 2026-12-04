@@ -1,0 +1,69 @@
+name: Navidrome
+
+# Runs the ndp-navidrome integration tests against real Navidrome servers.
+# The versions come from tool/navidrome-fixture.sh, the single place where
+# they are pinned.
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'crates/navidrome/**'
+      - 'tool/navidrome-fixture.sh'
+      - '.github/workflows/navidrome.yml'
+      - 'Cargo.lock'
+  pull_request:
+    paths:
+      - 'crates/navidrome/**'
+      - 'tool/navidrome-fixture.sh'
+      - '.github/workflows/navidrome.yml'
+      - 'Cargo.lock'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: navidrome-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  versions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          persist-credentials: false
+      - id: list
+        run: echo "list=$(tool/navidrome-fixture.sh versions)" >> "$GITHUB_OUTPUT"
+
+  integration:
+    needs: versions
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(needs.versions.outputs.list) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    name: integration (Navidrome ${{ matrix.version }})
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          persist-credentials: false
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg jq
+      - name: Start the Navidrome fixture
+        run: tool/navidrome-fixture.sh up --version "${{ matrix.version }}" | grep '^NDP_' >> "$GITHUB_ENV"
+      - name: Run the integration tests
+        run: cargo test --locked -p ndp-navidrome -- --ignored
+      - name: Show the server log on failure
+        if: failure()
+        run: docker logs "ndp-navidrome-fixture-${{ matrix.version }}" || true
+      - name: Stop the fixture
+        if: always()
+        run: tool/navidrome-fixture.sh down --version "${{ matrix.version }}"

@@ -1,0 +1,15 @@
+{
+  "all": [
+    {"any": [
+      {"contains": {"title": "blue"}},
+      {"startsWith": {"album": "Kind"}},
+      {"all": [
+        {"endsWith": {"artist": "Davis"}},
+        {"gt": {"rating": 3}}
+      ]}
+    ]},
+    {"notContains": {"comment": "live"}}
+  ],
+  "sort": "title",
+  "order": "asc"
+}

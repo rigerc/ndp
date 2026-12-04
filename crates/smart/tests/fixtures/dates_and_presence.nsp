@@ -1,0 +1,11 @@
+{
+  "all": [
+    {"inTheLast": {"dateAdded": 30}},
+    {"notInTheLast": {"lastPlayed": 365}},
+    {"before": {"releaseDate": "2001-06"}},
+    {"after": {"originalDate": "1990"}},
+    {"isMissing": {"lyrics": true}},
+    {"isPresent": {"comment": true}}
+  ],
+  "limit": 25
+}

@@ -6,16 +6,25 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
-[lints.cargo]
-# These dependencies are staged for the command bus and application state.
-unused_dependencies = "allow"
-
 [dependencies]
-crossbeam-channel = "0.5"
 jiff = "1"
+ndp-audio = { path = "../audio" }
+ndp-library = { path = "../library" }
+ndp-navidrome = { path = "../navidrome" }
+ndp-smart = { path = "../smart" }
 rand = "0.10"
-serde.workspace = true
+rusqlite = "0.43"
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
+symphonia = { version = "0.6", default-features = false }
 thiserror = "2"
-tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros"] }
 tracing = "0.1"
+
+[dev-dependencies]
+proptest = "1"
+reqwest = { version = "0.13", default-features = false }
+url = "2"
+wiremock = "0.6"
+tempfile = "3"
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros"] }

@@ -1,0 +1,10 @@
+{
+  "all": [
+    {"is": {"title": "a", "album": "b"}},
+    {"is": 5},
+    {"all": {"not": "a list"}},
+    {},
+    "stray string",
+    {"is": {"genre": "Rock"}, "isNot": {"genre": "Pop"}}
+  ]
+}

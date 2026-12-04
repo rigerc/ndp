@@ -1,0 +1,56 @@
+//
+// AUTO-GENERATED FILE, DO NOT MODIFY!
+//
+
+// ignore_for_file: unused_element
+import 'package:segue_remote_api/src/model/library_event.dart';
+import 'package:copy_with_extension/copy_with_extension.dart';
+import 'package:json_annotation/json_annotation.dart';
+
+part 'library_message.g.dart';
+
+@CopyWith()
+@JsonSerializable(
+  checked: true,
+  createToJson: true,
+  disallowUnrecognizedKeys: false,
+  explicitToJson: true,
+)
+class LibraryMessage {
+  /// Returns a new [LibraryMessage] instance.
+  LibraryMessage({required this.data, required this.seq, required this.type});
+
+  /// The payload.
+  @JsonKey(name: r'data', required: true, includeIfNull: false)
+  final LibraryEvent data;
+
+  /// Sequence number: rises with every desktop event. The phone sees gaps, because internal events are not forwarded.
+  // minimum: 0
+  @JsonKey(name: r'seq', required: true, includeIfNull: false)
+  final int seq;
+
+  /// The message kind: a fixed string for this message type.
+  @JsonKey(name: r'type', required: true, includeIfNull: false)
+  final String type;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LibraryMessage &&
+          other.data == data &&
+          other.seq == seq &&
+          other.type == type;
+
+  @override
+  int get hashCode => data.hashCode + seq.hashCode + type.hashCode;
+
+  factory LibraryMessage.fromJson(Map<String, dynamic> json) =>
+      _$LibraryMessageFromJson(json);
+
+  Map<String, dynamic> toJson() => _$LibraryMessageToJson(this);
+
+  @override
+  String toString() {
+    return toJson().toString();
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "all": [
+    {"inPlaylist": {"id": "3f1c0e7a-9b2d-4a53-8c11-5d6f0a1b2c3d"}},
+    {"notInPlaylist": {"id": "7e8d9c0b-1a2f-4b3c-9d4e-5f6a7b8c9d0e"}}
+  ],
+  "sort": "lastplayed",
+  "order": "asc"
+}

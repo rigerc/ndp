@@ -1,0 +1,483 @@
+//! Signing in, restoring the account at start-up, and signing out.
+//!
+//! # Credentials
+//!
+//! The secret bundle (password, optional API key, optional API v1 grant
+//! secret) is one JSON value in the [`SecretStore`](crate::SecretStore) under
+//! `server:<url>:<user>`. The settings file keeps only the non-secret
+//! [`AccountRecord`].
+//!
+//! The password is always kept: the native `/api` (incremental sync, smart
+//! playlists) logs in with it. When the server lists `apiKeyAuthentication`
+//! and the user supplied an API key, `/rest` uses the key. When the server has
+//! API v1 with password login, a grant named after this device is created as
+//! well. Whether a grant secret authenticates `/rest` or `/api` is untested
+//! (the fixture servers have no `/api/v1`), so grants only unlock the v1
+//! capabilities list and separate credentials stay in use for everything else.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use ndp_navidrome::v1::LoginRequest;
+use ndp_navidrome::{Credentials, Server};
+use serde::{Deserialize, Serialize};
+
+use crate::controller::CtlMsg;
+use crate::ctx::Ctx;
+use crate::error::{CoreError, Result};
+use crate::queue::QueueItem;
+use crate::secrets::account_key;
+use crate::session::{self, Session};
+use crate::settings::{AccountRecord, AuthKind};
+use crate::state::{AccountState, ConnectedInfo, RestorableQueue, ServerCapabilities};
+
+const FIRST_RETRY: Duration = Duration::from_secs(5);
+const MAX_RETRY: Duration = Duration::from_secs(300);
+
+/// What is stored in the secret store for one account.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct SecretBundle {
+    password: String,
+    api_key: Option<String>,
+    grant_secret: Option<String>,
+}
+
+fn clean_url(url: &str) -> Result<String> {
+    let url = url.trim().trim_end_matches('/').to_owned();
+    if url.is_empty() {
+        return Err(CoreError::Invalid("the server URL is empty".into()));
+    }
+    Ok(url)
+}
+
+fn connect_error(error: ndp_navidrome::Error) -> CoreError {
+    match error {
+        ndp_navidrome::Error::Protocol(message) => CoreError::Invalid(message),
+        other => other.into(),
+    }
+}
+
+fn credentials(user: &str, bundle: &SecretBundle) -> Credentials {
+    match &bundle.api_key {
+        Some(key) if !key.is_empty() => Credentials::PasswordWithApiKey {
+            username: user.to_owned(),
+            password: bundle.password.clone(),
+            api_key: key.clone(),
+        },
+        _ => Credentials::password(user, bundle.password.clone()),
+    }
+}
+
+async fn secrets_blocking<T: Send + 'static>(
+    ctx: &Arc<Ctx>,
+    f: impl FnOnce(&dyn crate::SecretStore) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let store = ctx.secrets.clone();
+    tokio::task::spawn_blocking(move || f(store.as_ref()))
+        .await
+        .map_err(CoreError::internal)?
+}
+
+/// Signs in with a password (and optionally an API key).
+pub(crate) async fn connect(
+    ctx: &Arc<Ctx>,
+    url: &str,
+    username: &str,
+    password: &str,
+    api_key: Option<String>,
+) -> Result<()> {
+    let url = clean_url(url)?;
+    let user = username.trim().to_owned();
+    if user.is_empty() || password.is_empty() {
+        return Err(CoreError::Invalid(
+            "user name and password are required".into(),
+        ));
+    }
+    let epoch = ctx.account_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+    ctx.hub
+        .publish_account(AccountState::Connecting { url: url.clone() });
+    let bundle = SecretBundle {
+        password: password.to_owned(),
+        api_key: api_key.filter(|k| !k.trim().is_empty()),
+        grant_secret: None,
+    };
+    let server = match Server::connect(&url, credentials(&user, &bundle)).await {
+        Ok(s) => s,
+        Err(error) => {
+            let error = connect_error(error);
+            publish_failure(ctx, &error);
+            return Err(error);
+        }
+    };
+    let (server, grant) = try_grant(ctx, server, &user, password).await;
+    let record = AccountRecord {
+        url: url.clone(),
+        user: user.clone(),
+        auth: if bundle.api_key.is_some() && server.capabilities().api_key_auth {
+            AuthKind::PasswordWithApiKey
+        } else {
+            AuthKind::Password
+        },
+        grant_id: grant.as_ref().map(|g| g.0.clone()),
+    };
+    let bundle = SecretBundle {
+        grant_secret: grant.map(|g| g.1),
+        ..bundle
+    };
+    let key = account_key(&url, &user);
+    let stored = serde_json::to_string(&bundle).map_err(CoreError::from)?;
+    // Forget the previous account's secret when the user or server changed.
+    let previous = ctx.settings().account;
+    secrets_blocking(ctx, move |store| {
+        if let Some(prev) = previous {
+            let old = account_key(&prev.url, &prev.user);
+            if old != key {
+                store.delete(&old)?;
+            }
+        }
+        store.set(&key, &stored)
+    })
+    .await?;
+    ctx.update_settings(|p| p.settings.account = Some(record));
+    if let Err(error) = ctx.flush_settings() {
+        ctx.hub.emit_error(error);
+    }
+    finalize(ctx, server, &url, &user, epoch);
+    Ok(())
+}
+
+/// Creates a grant named after this device when the server supports it.
+/// Failure is not an error: grants are optional.
+async fn try_grant(
+    ctx: &Arc<Ctx>,
+    mut server: Server,
+    user: &str,
+    password: &str,
+) -> (Server, Option<(String, String)>) {
+    let probe = server.probe_result();
+    if !(probe.api_v1 && probe.v1_password_login()) {
+        return (server, None);
+    }
+    let request = LoginRequest {
+        username: user.to_owned(),
+        password: password.to_owned(),
+        client: server.client_info().name.clone(),
+        client_version: Some(server.client_info().version.clone()),
+        name: Some(format!(
+            "{} on {}",
+            server.client_info().name,
+            ctx.device_name
+        )),
+        scopes: None,
+    };
+    match server.v1().login(&request).await {
+        Ok(created) => {
+            let id = created.grant.id.clone();
+            let secret = created.secret.clone();
+            if let Err(error) = server.use_grant(secret.clone()).await {
+                tracing::debug!(%error, "grant capabilities unavailable");
+            }
+            (server, Some((id, secret)))
+        }
+        Err(error) => {
+            tracing::debug!(%error, "could not create an API v1 grant");
+            (server, None)
+        }
+    }
+}
+
+fn publish_failure(ctx: &Arc<Ctx>, error: &CoreError) {
+    ctx.hub.publish_account(AccountState::Error {
+        message: error.to_string(),
+        kind: error.kind(),
+    });
+}
+
+/// Installs the session, announces it and starts the follow-up work.
+fn finalize(ctx: &Arc<Ctx>, server: Server, url: &str, user: &str, epoch: u64) {
+    let info = ConnectedInfo {
+        url: url.to_owned(),
+        server_name: server.probe_result().display_name(),
+        server_version: server.probe_result().display_version(),
+        user: user.to_owned(),
+        capabilities: ServerCapabilities::from(server.capabilities()),
+    };
+    session::replace(&ctx.session, Some(Arc::new(Session { server })));
+    ctx.hub.publish_account(AccountState::Connected(info));
+    ctx.outbox_wake.notify_one();
+    let ctx = ctx.clone();
+    ctx.rt.clone().spawn(async move {
+        post_connect(&ctx, epoch).await;
+    });
+}
+
+async fn post_connect(ctx: &Arc<Ctx>, epoch: u64) {
+    if let Some(queue) = fetch_server_queue(ctx).await {
+        let _ = ctx.player.send(CtlMsg::ServerQueue(Some(queue)));
+    }
+    if ctx.account_epoch.load(Ordering::Acquire) != epoch {
+        return;
+    }
+    let kind = crate::sync::default_kind(ctx);
+    if let Err(error) = crate::sync::run(ctx, kind).await {
+        ctx.hub.emit_error(error);
+    }
+}
+
+/// The server's saved queue, if it differs from the local one.
+async fn fetch_server_queue(ctx: &Arc<Ctx>) -> Option<RestorableQueue> {
+    let session = ctx.session()?;
+    let saved = session.server.subsonic().play_queue().await.ok()?;
+    if saved.entry.is_empty() {
+        return None;
+    }
+    let local: Vec<String> = ctx
+        .hub
+        .queue()
+        .items
+        .iter()
+        .map(|i| i.song_id.clone())
+        .collect();
+    let remote: Vec<&str> = saved.entry.iter().map(|s| s.id.as_str()).collect();
+    if local.iter().map(String::as_str).eq(remote.iter().copied()) {
+        return None;
+    }
+    let current = saved
+        .current
+        .as_ref()
+        .and_then(|id| saved.entry.iter().position(|s| &s.id == id));
+    let items = saved
+        .entry
+        .iter()
+        .enumerate()
+        .map(|(i, s)| QueueItem {
+            uid: i as u64,
+            song_id: s.id.clone(),
+            title: s.title.clone(),
+            artist: s.display_artist.clone().or_else(|| s.artist.clone()),
+            album: s.album.clone(),
+            cover_id: s.cover_art.clone(),
+            duration_ms: s.duration.map(|d| u64::from(d) * 1000),
+        })
+        .collect();
+    Some(RestorableQueue {
+        items,
+        current,
+        position_ms: saved.position.unwrap_or(0),
+        changed_by: saved.changed_by,
+    })
+}
+
+/// Reconnects with the stored account. Retries with back-off while the
+/// server is unreachable; stops on a rejected password.
+pub(crate) fn restore(ctx: &Arc<Ctx>) {
+    let Some(record) = ctx.settings().account else {
+        return;
+    };
+    let epoch = ctx.account_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+    let ctx = ctx.clone();
+    ctx.rt.clone().spawn(async move {
+        reconnect_loop(&ctx, record, epoch).await;
+    });
+}
+
+async fn reconnect_loop(ctx: &Arc<Ctx>, record: AccountRecord, epoch: u64) {
+    let mut delay = FIRST_RETRY;
+    ctx.hub.publish_account(AccountState::Connecting {
+        url: record.url.clone(),
+    });
+    loop {
+        let key = account_key(&record.url, &record.user);
+        let bundle = match secrets_blocking(ctx, move |s| s.get(&key)).await {
+            Ok(Some(text)) => serde_json::from_str::<SecretBundle>(&text).ok(),
+            Ok(None) => None,
+            Err(error) => {
+                ctx.hub.emit_error(error);
+                None
+            }
+        };
+        let Some(bundle) = bundle else {
+            if ctx.account_epoch.load(Ordering::Acquire) == epoch {
+                ctx.hub.publish_account(AccountState::Error {
+                    message: "the saved credentials are missing; sign in again".into(),
+                    kind: crate::error::ErrorKind::Auth,
+                });
+            }
+            return;
+        };
+        let attempt = Server::connect(&record.url, credentials(&record.user, &bundle)).await;
+        if ctx.account_epoch.load(Ordering::Acquire) != epoch
+            || ctx.shutting_down.load(Ordering::Acquire)
+        {
+            return; // Replaced by a newer sign-in or sign-out.
+        }
+        match attempt {
+            Ok(mut server) => {
+                if let Some(secret) = bundle.grant_secret
+                    && let Err(error) = server.use_grant(secret).await
+                {
+                    tracing::debug!(%error, "stored grant no longer works");
+                }
+                finalize(ctx, server, &record.url, &record.user, epoch);
+                return;
+            }
+            Err(error) => {
+                let error = connect_error(error);
+                if matches!(error.kind(), crate::error::ErrorKind::Network) {
+                    ctx.hub.publish_account(AccountState::Offline {
+                        url: record.url.clone(),
+                        user: record.user.clone(),
+                        message: error.to_string(),
+                    });
+                } else {
+                    publish_failure(ctx, &error);
+                    return;
+                }
+            }
+        }
+        // Sleep in slices so a new sign-in or shutdown is noticed quickly.
+        let mut waited = Duration::ZERO;
+        while waited < delay {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            waited += Duration::from_millis(500);
+            if ctx.account_epoch.load(Ordering::Acquire) != epoch
+                || ctx.shutting_down.load(Ordering::Acquire)
+            {
+                return;
+            }
+        }
+        delay = (delay * 2).min(MAX_RETRY);
+    }
+}
+
+/// Forgets the account: secrets, grant, session and queue. The synced library
+/// is kept.
+pub(crate) async fn sign_out(ctx: &Arc<Ctx>) -> Result<()> {
+    ctx.account_epoch.fetch_add(1, Ordering::AcqRel);
+    ctx.syncer.cancel_handle().store(true, Ordering::Relaxed);
+    let record = ctx.settings().account;
+    if let (Some(session), Some(record)) = (ctx.session(), &record)
+        && let Some(grant_id) = &record.grant_id
+        && let Err(error) = session.server.v1().revoke_grant(grant_id).await
+    {
+        tracing::debug!(%error, "could not revoke the grant");
+    }
+    session::replace(&ctx.session, None);
+    if let Some(record) = record {
+        let key = account_key(&record.url, &record.user);
+        secrets_blocking(ctx, move |s| s.delete(&key)).await?;
+    }
+    ctx.update_settings(|p| p.settings.account = None);
+    ctx.flush_settings()?;
+    let _ = ctx.player.send(CtlMsg::SignedOut);
+    ctx.hub.publish_account(AccountState::Disconnected);
+    Ok(())
+}
+
+/// Page size when listing grants.
+const GRANT_PAGE: u32 = 50;
+
+/// Every grant of the signed-in user, newest use first. Fails with
+/// `Unavailable` when the client holds no grant (grants are optional).
+pub(crate) async fn list_grants(
+    v1: &ndp_navidrome::V1Client,
+) -> Result<Vec<crate::dto::GrantInfo>> {
+    if !v1.has_grant() {
+        return Err(CoreError::Unavailable(
+            "this sign-in has no grant, so devices cannot be listed".into(),
+        ));
+    }
+    let mut out = Vec::new();
+    loop {
+        let page = v1.grants(out.len() as u32, GRANT_PAGE).await?;
+        let got = page.items.len();
+        out.extend(page.items.iter().map(crate::dto::GrantInfo::from));
+        if got == 0 || out.len() >= page.total as usize {
+            return Ok(out);
+        }
+    }
+}
+
+/// Revokes one grant.
+pub(crate) async fn revoke_grant(v1: &ndp_navidrome::V1Client, id: &str) -> Result<()> {
+    if !v1.has_grant() {
+        return Err(CoreError::Unavailable(
+            "this sign-in has no grant, so devices cannot be signed out".into(),
+        ));
+    }
+    v1.revoke_grant(id).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod grant_tests {
+    use super::*;
+    use serde_json::json;
+    use wiremock::matchers::{header, method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn grant(id: &str, current: bool) -> serde_json::Value {
+        json!({
+            "id": id, "name": "laptop", "client": "Segue", "scopes": ["all"],
+            "provider": "password", "createdAt": "2026-01-01T00:00:00Z",
+            "lastUsedAt": null, "current": current
+        })
+    }
+
+    async fn client(server: &MockServer, secret: Option<&str>) -> ndp_navidrome::V1Client {
+        let base = url::Url::parse(&server.uri()).unwrap();
+        ndp_navidrome::V1Client::new(reqwest::Client::new(), &base, secret.map(str::to_owned))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn grants_are_listed_across_pages_and_revoked() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/auth/grants"))
+            .and(query_param("offset", "0"))
+            .and(header("authorization", "Bearer s"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "items": [grant("g1", true)], "total": 2, "offset": 0, "limit": 50
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/auth/grants"))
+            .and(query_param("offset", "1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "items": [grant("g2", false)], "total": 2, "offset": 1, "limit": 50
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/api/v1/auth/grants/g2"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let v1 = client(&server, Some("s")).await;
+        let grants = list_grants(&v1).await.unwrap();
+        assert_eq!(grants.len(), 2);
+        assert!(grants[0].current && !grants[1].current);
+        assert_eq!(grants[1].id, "g2");
+        revoke_grant(&v1, "g2").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn without_a_grant_nothing_is_attempted() {
+        let server = MockServer::start().await;
+        let v1 = client(&server, None).await;
+        assert!(matches!(
+            list_grants(&v1).await,
+            Err(CoreError::Unavailable(_))
+        ));
+        assert!(matches!(
+            revoke_grant(&v1, "g").await,
+            Err(CoreError::Unavailable(_))
+        ));
+    }
+}

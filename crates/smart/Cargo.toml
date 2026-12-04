@@ -5,3 +5,14 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+
+[dependencies]
+jiff = "1"
+serde.workspace = true
+# `preserve_order` keeps the key order of a `.nsp` file when it is written back.
+serde_json = { workspace = true, features = ["preserve_order"] }
+thiserror = "2"
+
+[dev-dependencies]
+proptest = "1"
+rusqlite = { version = "0.43", features = ["bundled"] }

@@ -1,0 +1,10 @@
+{
+  "name": "Unplayed 70s jazz",
+  "all": [
+    {"is": {"genre": "Jazz"}},
+    {"inTheRange": {"year": [1970, 1979]}},
+    {"lt": {"playCount": 1}}
+  ],
+  "sort": "random",
+  "limit": 100
+}

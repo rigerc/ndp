@@ -6,13 +6,17 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
-[lints.cargo]
-# Artwork and search dependencies are staged for the library milestone.
-unused_dependencies = "allow"
-
 [dependencies]
 directories = "6"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+ndp-smart = { path = "../smart" }
 nucleo = "0.5"
 rusqlite = { version = "0.43", features = ["bundled"] }
 rusqlite_migration = "2.9"
+serde_json.workspace = true
+thiserror = "2"
+tracing = "0.1"
+
+[dev-dependencies]
+jiff = "1"
+tempfile = "3"

@@ -1,4 +1,179 @@
 {
-  "remoteTitle": "Desktop remote",
-  "noDesktopPaired": "No desktop paired"
+  "@@locale": "en",
+  "remoteTitle": "Segue remote",
+  "appName": "Segue",
+  "noDesktopPaired": "No desktop paired",
+  "pairPrompt": "Pair a desktop to control it from here.",
+  "removedTitle": "{name} removed this phone",
+  "@removedTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "removedBody": "Pair the desktop again to keep controlling it.",
+  "connectingTitle": "Connecting",
+  "connectingBody": "Reaching your desktop.",
+  "offlineTitle": "Desktop unreachable",
+  "offlineBody": "Still trying. Check that the desktop is running and that this phone is on the same network or VPN.",
+  "retry": "Try again",
+  "navNowPlaying": "Now playing",
+  "navLibrary": "Library",
+  "navDevices": "Devices",
+  "statusConnectedTo": "Connected to",
+  "statusConnectingTo": "Connecting to",
+  "statusOffline": "Offline",
+  "statusRemovedBy": "Removed by",
+  "statusNoDesktop": "No desktop",
+  "onDesktop": "On {name}",
+  "@onDesktop": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "nothingPlaying": "Nothing is playing on the desktop.",
+  "loveTrack": "Love track",
+  "unloveTrack": "Remove love",
+  "shuffle": "Shuffle",
+  "previousTrack": "Previous track",
+  "nextTrack": "Next track",
+  "play": "Play",
+  "pause": "Pause",
+  "repeatOff": "Repeat: off",
+  "repeatAll": "Repeat: all",
+  "repeatOne": "Repeat: one",
+  "playbackPosition": "Playback position",
+  "desktopVolume": "Desktop volume",
+  "queue": "Queue",
+  "lyrics": "Lyrics",
+  "upNext": "Up next",
+  "queueEmpty": "The queue is empty.",
+  "reorderTrack": "Drag to reorder",
+  "noLyrics": "No lyrics for this song.",
+  "commandFailed": "The desktop did not accept that.",
+  "loadFailed": "Could not load this from the desktop.",
+  "searchHint": "Search desktop library",
+  "clearSearch": "Clear search",
+  "tabPlaylists": "Playlists",
+  "tabAlbums": "Albums",
+  "tabArtists": "Artists",
+  "songs": "Songs",
+  "recentlyAdded": "Recently added",
+  "noPlaylists": "No playlists on the desktop.",
+  "noAlbums": "No albums yet.",
+  "noArtists": "No artists yet.",
+  "noPlaylistsMatch": "No playlists match.",
+  "noAlbumsMatch": "No albums match.",
+  "noArtistsMatch": "No artists match.",
+  "songCount": "{count, plural, =1{1 song} other{{count} songs}}",
+  "@songCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "albumCount": "{count, plural, =1{1 album} other{{count} albums}}",
+  "@albumCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "smartPlaylist": "Smart playlist",
+  "playNext": "Play next",
+  "addToQueue": "Add to queue",
+  "startedOnDesktop": "Playing on the desktop",
+  "willPlayNext": "Will play next",
+  "addedToQueue": "Added to the queue",
+  "rules": "Rules",
+  "noRules": "This playlist has no readable rules.",
+  "matchAll": "Match all of",
+  "matchAny": "Match any of",
+  "ruleSort": "Sort",
+  "ruleOrder": "Order",
+  "ruleLimit": "Limit",
+  "ruleOffset": "Offset",
+  "opIs": "is",
+  "opIsNot": "is not",
+  "opGt": "is greater than",
+  "opLt": "is less than",
+  "opContains": "contains",
+  "opNotContains": "does not contain",
+  "opStartsWith": "starts with",
+  "opEndsWith": "ends with",
+  "opInTheRange": "is in the range",
+  "opBefore": "is before",
+  "opAfter": "is after",
+  "opInTheLast": "is in the last (days)",
+  "opNotInTheLast": "is not in the last (days)",
+  "opInPlaylist": "is in playlist",
+  "opNotInPlaylist": "is not in playlist",
+  "addDesktop": "Add a desktop",
+  "addDesktopIntro": "On your Segue desktop, open Phone remote and scan the pairing code.",
+  "scanQr": "Scan QR code",
+  "scanHint": "Point the camera at the code on your desktop.",
+  "cameraUnavailable": "The camera is not available. Allow camera access, or enter the pairing code instead.",
+  "invalidQr": "That is not a Segue pairing code.",
+  "enterPairingCode": "Enter pairing code",
+  "chooseDesktopIntro": "Choose the desktop you want to pair with.",
+  "onThisNetwork": "On this network",
+  "searchingNetwork": "Searching the network...",
+  "noDesktopsOnNetwork": "No desktops found. Use Enter address manually if you are on a VPN.",
+  "discoveryFailed": "This phone could not search the network. Enter the address manually instead.",
+  "readyToPair": "Ready to pair",
+  "pair": "Pair",
+  "pairedConnected": "Paired, connected",
+  "pairedDesktop": "Paired",
+  "pairedDesktops": "Paired desktops",
+  "switchTo": "Switch",
+  "forget": "Forget",
+  "cancel": "Cancel",
+  "forgetTitle": "Forget {name}?",
+  "@forgetTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "forgetBody": "This phone will stop controlling that desktop. You can pair again later.",
+  "enterAddressManually": "Enter address manually",
+  "enterAddressHelp": "Use the address the desktop shows on its Phone remote screen, for example over a VPN.",
+  "addressLabel": "Address (host:port)",
+  "addressInvalid": "Enter an address like 192.168.1.20:47290.",
+  "continueLabel": "Continue",
+  "pairDesktopTitle": "Pair desktop",
+  "contactingDesktop": "Contacting the desktop...",
+  "confirmFingerprintTitle": "Check the fingerprint",
+  "confirmFingerprintBody": "{name} shows a short fingerprint on its Phone remote screen. Make sure it matches before you continue.",
+  "@confirmFingerprintBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "fingerprintMatches": "It matches",
+  "fingerprintMismatch": "This is not the desktop that advertised itself. Do not continue.",
+  "pairingCodeFor": "Pairing code for {name}",
+  "@pairingCodeFor": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pairingCodeLabel": "Pairing code",
+  "codeTooShort": "Enter the six digit code.",
+  "pairDesktop": "Pair desktop",
+  "pairWrongCode": "That code is wrong or has expired. Check the desktop for a new one.",
+  "pairRateLimited": "Too many attempts. Wait a minute and try again.",
+  "pairUnreachable": "Could not reach the desktop, or its certificate did not match.",
+  "pairFailed": "The desktop refused to pair.",
+  "mediaChannelName": "Desktop remote"
 }

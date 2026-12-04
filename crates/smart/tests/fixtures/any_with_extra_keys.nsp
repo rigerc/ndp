@@ -1,0 +1,13 @@
+{
+  "any": [
+    {"is": {"loved": true}},
+    {"gt": {"rating": 4}}
+  ],
+  "name": "Favourites",
+  "comment": "Hand picked by rules",
+  "public": true,
+  "sort": "-rating,title",
+  "order": "desc",
+  "limit": 50,
+  "somethingNew": {"nested": [1, 2, {"x": null}]}
+}

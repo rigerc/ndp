@@ -8,3 +8,5 @@ publish = false
 
 [dependencies]
 gpui-kit.workspace = true
+rust-embed = "8"
+tracing = "0.1"

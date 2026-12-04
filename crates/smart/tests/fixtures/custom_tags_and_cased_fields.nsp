@@ -1,0 +1,9 @@
+{
+  "all": [
+    {"is": {"mood": "Chill"}},
+    {"contains": {"RecordLabel": "Warp"}},
+    {"is": {"MY_CUSTOM_TAG": "x"}},
+    {"gt": {"dateAdded": "2020-01-01"}},
+    {"is": {"someFutureField": 12.5}}
+  ]
+}

@@ -9,6 +9,10 @@ import unittest
 sys.path.insert(0, str(Path(__file__).parent))
 import release  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).parents[1] / "packaging"))
+import android_version  # noqa: E402
+import configure  # noqa: E402
+
 CHANGELOG = "# Changelog\n\n## Unreleased\n\n- Added a thing.\n\n## 0.1.0 - 2026-01-01\n\n- First.\n"
 
 
@@ -64,6 +68,29 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual((out / "RELEASE_NOTES.md").read_text(), "- First.\n")
         with self.assertRaises(SystemExit):
             release.check(self.root, "v0.2.0", out)
+
+
+class PackagingTests(unittest.TestCase):
+    def test_android_build_number_rises_with_the_version(self):
+        self.assertEqual(android_version.android_version("0.1.0"), ("0.1.0", 1000))
+        self.assertEqual(android_version.android_version("1.20.3"), ("1.20.3", 1_020_003))
+        with self.assertRaises(SystemExit):
+            android_version.android_version("1.1000.0")
+
+    def test_installer_config_comes_from_project_files_and_signs_only_with_secrets(self):
+        root = configure.ROOT
+        plain = configure.build(root, "macos", root / "target/release", root / "dist", {})
+        self.assertEqual(plain["version"], (root / "VERSION").read_text().strip())
+        self.assertEqual(plain["identifier"], json.loads((root / "project.json").read_text())["applicationId"])
+        self.assertNotIn("signingIdentity", plain["macos"])
+        signed = configure.build(root, "macos", root, root, {"APPLE_SIGNING_IDENTITY": "Developer ID"})
+        self.assertEqual(signed["macos"]["signingIdentity"], "Developer ID")
+        windows = configure.build(root, "windows", root, root, {"WINDOWS_CERTIFICATE_THUMBPRINT": "AB"})
+        self.assertEqual(windows["windows"]["certificateThumbprint"], "AB")
+        self.assertNotIn("windows", configure.build(root, "windows", root, root, {}))
+        for platform in configure.FORMATS:
+            for icon in configure.build(root, platform, root, root, {})["icons"]:
+                self.assertTrue(Path(icon).is_file(), icon)
 
 
 if __name__ == "__main__":

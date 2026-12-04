@@ -61,6 +61,11 @@ jobs:
           channel: stable
           flutter-version-file: android/.fvmrc
           cache: true
+      - name: Regenerate the Dart client from crates/remote/openapi.json
+        run: |
+          tool/gen-api.sh
+          git add --intent-to-add packages/segue_remote_api
+          git diff --exit-code -- packages/segue_remote_api
       - run: tool/verify.sh
       - run: git diff --exit-code -- lib/l10n
       - run: flutter build apk --debug --no-pub

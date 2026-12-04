@@ -1,0 +1,7 @@
+{
+  "all": [
+    {"is": {"title": "Intro"}},
+    {"fuzzyMatch": {"title": "Introduction"}},
+    {"similarTo": {"artist": ["Bonobo", "Four Tet"]}}
+  ]
+}

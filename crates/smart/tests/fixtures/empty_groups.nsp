@@ -1,0 +1,6 @@
+{
+  "all": [
+    {"any": []},
+    {"all": [{"is": {"compilation": false}}]}
+  ]
+}

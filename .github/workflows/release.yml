@@ -6,9 +6,13 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Validate VERSION and CHANGELOG.md only
+        description: Validate VERSION and CHANGELOG.md only (and build installers when 'package' is on)
         type: boolean
         default: true
+      package:
+        description: Also build the installers and keep them as workflow artifacts, without publishing
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -40,9 +44,213 @@ jobs:
             tool/verify.sh
           fi
 
+  desktop:
+    if: inputs.package == true || (github.ref_type == 'tag' && inputs.dry_run != true)
+    needs: preflight
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: linux, os: ubuntu-24.04}
+          - {platform: macos, os: macos-15}
+          - {platform: windows, os: windows-2025}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    # Secrets can live in the 'release' environment or at repository level.
+    environment: release
+    env:
+      CARGO_PACKAGER_VERSION: 0.11.8
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Install Linux build dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev libfontconfig1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - name: Cache cargo-packager
+        id: packager-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-packager*
+          key: cargo-packager-${{ env.CARGO_PACKAGER_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Install cargo-packager
+        if: steps.packager-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-packager --version "$CARGO_PACKAGER_VERSION" --locked
+      - name: Build the app
+        run: cargo build --release --locked -p ndp-app --bin ndp
+      - name: Import the Windows certificate
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if (-not $env:WINDOWS_CERTIFICATE -or -not $env:WINDOWS_CERTIFICATE_PASSWORD) {
+            Write-Host "::warning::No Windows code-signing certificate configured; the installer will be unsigned."
+            exit 0
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP 'signing.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          $password = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password
+          Remove-Item $pfx
+          "WINDOWS_CERTIFICATE_THUMBPRINT=$($cert.Thumbprint)" >> $env:GITHUB_ENV
+      - name: Check the macOS signing secrets
+        if: matrix.platform == 'macos'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: |
+          if [[ -z "$APPLE_CERTIFICATE" || -z "$APPLE_CERTIFICATE_PASSWORD" || -z "$APPLE_SIGNING_IDENTITY" ]]; then
+            echo "::warning::No Apple signing certificate configured; the disk image will be unsigned and not notarized."
+            exit 0
+          fi
+          {
+            echo "APPLE_CERTIFICATE=$APPLE_CERTIFICATE"
+            echo "APPLE_CERTIFICATE_PASSWORD=$APPLE_CERTIFICATE_PASSWORD"
+            echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY"
+          } >> "$GITHUB_ENV"
+          if [[ -n "$APPLE_ID" && -n "$APPLE_TEAM_ID" && -n "$APPLE_APP_PASSWORD" ]]; then
+            {
+              echo "APPLE_ID=$APPLE_ID"
+              echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
+              echo "APPLE_PASSWORD=$APPLE_APP_PASSWORD"
+            } >> "$GITHUB_ENV"
+          elif [[ -n "$APPLE_API_KEY" && -n "$APPLE_API_ISSUER" && -n "$APPLE_API_PRIVATE_KEY" ]]; then
+            printf '%s\n' "$APPLE_API_PRIVATE_KEY" > "$RUNNER_TEMP/AuthKey.p8"
+            {
+              echo "APPLE_API_KEY=$APPLE_API_KEY"
+              echo "APPLE_API_ISSUER=$APPLE_API_ISSUER"
+              echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/AuthKey.p8"
+            } >> "$GITHUB_ENV"
+          else
+            echo "::warning::Signed, but no notarization credentials configured; macOS will warn when the app is opened."
+          fi
+      - name: Package the installers
+        run: python3 packaging/package.py --platform "${{ matrix.platform }}"
+      - name: Sign the AppImage
+        if: matrix.platform == 'linux'
+        env:
+          LINUX_GPG_PRIVATE_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
+          LINUX_GPG_PASSPHRASE: ${{ secrets.LINUX_GPG_PASSPHRASE }}
+        run: |
+          if [[ -z "$LINUX_GPG_PRIVATE_KEY" ]]; then
+            echo "::notice::No GPG key configured; the AppImage will have no detached signature."
+            exit 0
+          fi
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          printf '%s\n' "$LINUX_GPG_PRIVATE_KEY" | gpg --batch --import
+          for file in dist/installers/*.AppImage; do
+            gpg --batch --yes --pinentry-mode loopback --passphrase "$LINUX_GPG_PASSPHRASE" \
+              --armor --detach-sign --output "$file.asc" "$file"
+          done
+          rm -rf "$GNUPGHOME"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: pkg-${{ matrix.platform }}
+          path: dist/installers/*
+          if-no-files-found: error
+          retention-days: 30
+
+  android:
+    if: inputs.package == true || (github.ref_type == 'tag' && inputs.dry_run != true)
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: release
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version-file: android/.fvmrc
+          cache: true
+      - name: Prepare signing
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -z "$ANDROID_KEYSTORE_BASE64" || -z "$ANDROID_KEYSTORE_PASSWORD" || -z "$ANDROID_KEY_ALIAS" || -z "$ANDROID_KEY_PASSWORD" ]]; then
+            echo "::warning::Android signing secrets are missing; building unsigned files that are not attached to the release."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          {
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.jks"
+            echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD"
+            echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS"
+            echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+      - name: Build the app bundle and APKs
+        working-directory: android
+        run: |
+          version="$(python3 -I ../packaging/android_version.py)"
+          # shellcheck disable=SC2086 # two separate flags
+          flutter build appbundle --release $version
+          # shellcheck disable=SC2086
+          flutter build apk --release --split-per-abi $version
+      - name: Collect the files
+        env:
+          SIGNED: ${{ steps.signing.outputs.signed }}
+        run: |
+          read -r name version < <(python3 -I - <<'PY'
+          import json, pathlib
+          print(json.loads(pathlib.Path("project.json").read_text())["name"].lower(), pathlib.Path("VERSION").read_text().strip())
+          PY
+          )
+          label=
+          if [[ "$SIGNED" != true ]]; then label=-unsigned; fi
+          mkdir -p dist/android
+          out=android/build/app/outputs
+          cp "$out/bundle/release/app-release.aab" "dist/android/$name-$version-android$label.aab"
+          for apk in "$out"/flutter-apk/app-*-release.apk; do
+            abi="$(basename "$apk" -release.apk)"
+            abi="${abi#app-}"
+            cp "$apk" "dist/android/$name-$version-android-$abi$label.apk"
+          done
+      - name: Verify the signature
+        if: steps.signing.outputs.signed == 'true'
+        run: |
+          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
+          for apk in dist/android/*.apk; do "$apksigner" verify --print-certs "$apk"; done
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          # Only signed files are named pkg-*, which the publish job attaches.
+          name: ${{ steps.signing.outputs.signed == 'true' && 'pkg-android' || 'android-unsigned' }}
+          path: dist/android/*
+          if-no-files-found: error
+          retention-days: 30
+
   publish:
     if: github.ref_type == 'tag' && inputs.dry_run != true
-    needs: preflight
+    needs: [preflight, desktop, android]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # Create a 'release' environment to require approval before publishing.
@@ -65,20 +273,21 @@ jobs:
             echo "A release already exists for $TAG. Review it before retrying." >&2
             exit 1
           fi
+      - name: Download the installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: pkg-*
+          merge-multiple: true
+          path: dist/release
+      - name: Write checksums
+        run: |
+          cd dist/release
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
       - name: Write release notes
         run: python3 tool/release.py check --tag "$TAG"
         env:
           TAG: ${{ github.ref_name }}
-      - name: Build release artifacts
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          # tool/build_release.sh is optional: put files to attach in dist/release/.
-          if [[ -x tool/build_release.sh ]]; then
-            tool/build_release.sh "$TAG"
-          else
-            echo "No tool/build_release.sh; publishing notes only."
-          fi
       - name: Attest build provenance
         if: vars.ATTEST_RELEASES == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4

@@ -6,13 +6,38 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[lib]
+name = "ndp_app"
+path = "src/lib.rs"
+
 [[bin]]
 name = "ndp"
 path = "src/main.rs"
 
+[features]
+# Build the GPUI Fast engine instead of upstream GPUI (used by `--bench-view`
+# comparisons; see docs/decisions/gpui-engine.md).
+gpui-fast = ["gpui-kit/gpui-fast"]
+
 [dependencies]
 anyhow = "1"
+gethostname = "1"
 gpui-kit.workspace = true
+ndp-audio = { path = "../audio" }
+ndp-core = { path = "../core" }
+ndp-library = { path = "../library" }
+ndp-platform = { path = "../platform" }
+ndp-remote = { path = "../remote" }
+ndp-smart = { path = "../smart" }
 ndp-ui = { path = "../ui" }
 serde_json.workspace = true
+tokio = { workspace = true, features = ["sync", "rt-multi-thread"] }
+tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+tempfile = "3"

@@ -1,0 +1,7 @@
+{
+  "all": [
+    {"gt": {"rating": 3}}
+  ],
+  "sort": "random",
+  "limitPercent": 25
+}
