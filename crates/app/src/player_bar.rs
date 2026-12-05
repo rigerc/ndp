@@ -231,7 +231,7 @@ impl Render for PlayerBar {
             .px(px(18.0))
             .border_t_1()
             .border_color(t.line)
-            .bg(t.surface)
+            .bg(t.player_bar)
             .child(track)
             .child(transport)
             .child(progress)

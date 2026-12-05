@@ -8,10 +8,10 @@ use gpui_kit::{
 use crate::assets::{LOGO_HORIZONTAL, LOGO_SYMBOL};
 use crate::components::{
     ActionButton, AlbumCard, Cover, DeviceRow, Dialog, FilterBar, FilterField, Icon, IconButton,
-    Kbd, Panel, PlaylistRow, SelectField, SideLink, StarRating, StatusDot, Tabs, TrackMeta,
-    Transport, VolumeSlider, WaveSeek,
+    Kbd, Panel, PlaylistRow, SelectField, SideLink, StarRating, StatusDot, Swatches, Tabs,
+    TrackMeta, Transport, VolumeSlider, WaveSeek,
 };
-use crate::theme::{ActiveTokens, FONT_SANS, font_size, weight};
+use crate::theme::{Accent, ActiveTokens, Background, FONT_SANS, Look, font_size, weight};
 
 /// The mockups' fictional albums: `(title, artist)`.
 pub const ALBUMS: [(&str, &str); 6] = [
@@ -46,6 +46,8 @@ pub struct Gallery {
     year: usize,
     unplayed: bool,
     dialog: bool,
+    accent: Accent,
+    background: Background,
 }
 
 impl Default for Gallery {
@@ -64,11 +66,25 @@ impl Default for Gallery {
             year: 0,
             unplayed: false,
             dialog: false,
+            accent: Accent::default(),
+            background: Background::default(),
         }
     }
 }
 
 impl Gallery {
+    /// Install the chosen preset as the active theme and redraw.
+    fn apply_look(&self, cx: &mut Context<Self>) {
+        let look = Look {
+            accent: self.accent,
+            background: self.background,
+            ..Look::default()
+        };
+        crate::theme::apply(look.tokens(), cx);
+        cx.refresh_windows();
+        cx.notify();
+    }
+
     /// A gallery with the mockup's initial values.
     pub fn new() -> Self {
         Self::default()
@@ -326,6 +342,49 @@ impl Render for Gallery {
             )
         };
 
+        let presets = {
+            let accents = {
+                let this = this.clone();
+                Swatches::new(
+                    "g-accent",
+                    Accent::ALL.map(|a| (a.label(), a.colours().action)),
+                    Accent::ALL
+                        .iter()
+                        .position(|a| *a == self.accent)
+                        .unwrap_or(0),
+                )
+                .on_select(move |i, _, cx| {
+                    this.update(cx, |g, cx| {
+                        g.accent = Accent::ALL[i];
+                        g.apply_look(cx);
+                    })
+                })
+            };
+            let backgrounds = {
+                let this = this.clone();
+                Tabs::new(
+                    "g-background",
+                    Background::ALL.map(Background::label),
+                    Background::ALL
+                        .iter()
+                        .position(|b| *b == self.background)
+                        .unwrap_or(0),
+                )
+                .on_select(move |i, _, cx| {
+                    this.update(cx, |g, cx| {
+                        g.background = Background::ALL[i];
+                        g.apply_look(cx);
+                    })
+                })
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(accents)
+                .child(backgrounds)
+        };
+
         let rating = {
             let this = this.clone();
             StarRating::new("g-rating", self.rating).on_rate(move |v, _, cx| {
@@ -416,6 +475,7 @@ impl Render for Gallery {
                     .child(covers),
             ))
             .child(section("Transport and volume", cx, player))
+            .child(section("Colour presets", cx, presets))
             .child(section("Wave seek", cx, wave))
             .child(section("Album cards", cx, albums))
             .child(section("Playlist rows", cx, playlists))

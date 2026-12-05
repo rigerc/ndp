@@ -1,16 +1,20 @@
-//! Settings: account, library filter, playback and signed-in devices.
+//! Settings: account, library filter, playback, appearance and signed-in devices.
 
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled,
     Subscription, Window, div, px,
 };
 use ndp_core::{
-    AccountCommand, AccountState, GrantInfo, LibraryCommand, OutputCommand, OutputInfo,
-    ReplayGainSetting, Reply, SettingsCommand,
+    AccountCommand, AccountState, AppearanceSettings, BackgroundTone, GrantInfo, LibraryCommand,
+    OutputCommand, OutputInfo, ReplayGainSetting, Reply, SettingsCommand,
 };
-use ndp_ui::components::{ActionButton, DeviceRow, Panel, SelectField, Tabs};
+use ndp_ui::components::{
+    ActionButton, DeviceRow, Panel, SelectField, Swatches, Tabs, VolumeSlider,
+};
 use ndp_ui::theme::{ActiveTokens, font_size, weight};
 
 use super::page_column;
@@ -68,6 +72,40 @@ pub const REPLAY_GAIN: [(ReplayGainSetting, &str); 3] = [
     (ReplayGainSetting::Track, "Track"),
     (ReplayGainSetting::Album, "Album"),
 ];
+
+/// The accent presets in display order, as the core stores them.
+pub const ACCENTS: [(ndp_core::Accent, ndp_ui::theme::Accent); 5] = [
+    (ndp_core::Accent::Violet, ndp_ui::theme::Accent::Violet),
+    (ndp_core::Accent::Cyan, ndp_ui::theme::Accent::Cyan),
+    (ndp_core::Accent::Magenta, ndp_ui::theme::Accent::Magenta),
+    (ndp_core::Accent::Green, ndp_ui::theme::Accent::Green),
+    (ndp_core::Accent::Amber, ndp_ui::theme::Accent::Amber),
+];
+
+/// The background tones in display order.
+pub const BACKGROUNDS: [(BackgroundTone, &str); 3] = [
+    (BackgroundTone::Midnight, "Midnight"),
+    (BackgroundTone::Neutral, "Neutral"),
+    (BackgroundTone::Black, "Black"),
+];
+
+/// The opacity for a slider fraction. The track spans the allowed range, so
+/// its left end is the lowest opacity and its right end is opaque.
+pub fn opacity_from_fraction(fraction: f32) -> u8 {
+    let range = ndp_core::OPACITY_RANGE;
+    let (low, high) = (f32::from(*range.start()), f32::from(*range.end()));
+    (low + fraction.clamp(0.0, 1.0) * (high - low))
+        .round()
+        .clamp(low, high) as u8
+}
+
+/// Where `opacity` sits on the slider track: the inverse of
+/// [`opacity_from_fraction`].
+pub fn fraction_from_opacity(opacity: u8) -> f32 {
+    let range = ndp_core::OPACITY_RANGE;
+    let (low, high) = (f32::from(*range.start()), f32::from(*range.end()));
+    ((f32::from(opacity) - low) / (high - low)).clamp(0.0, 1.0)
+}
 
 enum Grants {
     NotLoaded,
@@ -207,6 +245,87 @@ fn row(
 }
 
 /// A short date from an RFC 3339 timestamp: the part before the `T`.
+/// Changes the saved appearance with an edit, dispatching only a real change.
+type SetAppearance = std::rc::Rc<dyn Fn(&dyn Fn(&mut AppearanceSettings))>;
+
+/// The player bar's own transparency: a switch to follow the window, and its own
+/// opacity and blur once that is off.
+fn player_bar_controls(
+    appearance: AppearanceSettings,
+    set_appearance: SetAppearance,
+    cx: &gpui_kit::App,
+) -> AnyElement {
+    let t = cx.tokens();
+    let bar = appearance.player_bar;
+    let caption = |text: &'static str| {
+        div()
+            .text_size(px(font_size::CAPTION))
+            .text_color(t.muted)
+            .child(text)
+    };
+    let mut section = div()
+        .mt(px(18.0))
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(caption("Player bar"))
+        .child(
+            Switch::new("settings-bar-match")
+                .checked(bar.match_window)
+                .label("Match the window")
+                .on_click({
+                    let set = set_appearance.clone();
+                    move |checked, _, _| {
+                        let matching = *checked;
+                        set(&|a| a.player_bar.match_window = matching);
+                    }
+                }),
+        );
+    if !bar.match_window {
+        section = section
+            .child(
+                div()
+                    .mt(px(8.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(caption("Player bar opacity"))
+                    .child(
+                        VolumeSlider::new("settings-bar-opacity", fraction_from_opacity(bar.opacity))
+                            .without_icon()
+                            .text(format!("{}%", bar.opacity))
+                            .width(220.0)
+                            .on_change({
+                                let set = set_appearance.clone();
+                                move |fraction, _, _| {
+                                    let opacity = opacity_from_fraction(fraction);
+                                    set(&|a| a.player_bar.opacity = opacity);
+                                }
+                            }),
+                    ),
+            )
+            .child(
+                div().mt(px(8.0)).child(
+                    Switch::new("settings-bar-blur")
+                        .checked(bar.blur)
+                        .label("Blur behind the player bar")
+                        .disabled(bar.opacity >= 100)
+                        .on_click({
+                            let set = set_appearance.clone();
+                            move |checked, _, _| {
+                                let blur = *checked;
+                                set(&|a| a.player_bar.blur = blur);
+                            }
+                        }),
+                ),
+            )
+            .child(caption(
+                "Your system blurs the whole window at once, so blur also reaches any other see-through part.",
+            ));
+    }
+    section.into_any_element()
+}
+
 fn short_date(timestamp: &str) -> String {
     timestamp.split('T').next().unwrap_or(timestamp).to_owned()
 }
@@ -364,6 +483,145 @@ impl Render for SettingsView {
                     ),
             );
 
+        let appearance = settings.appearance;
+        let accent_selected = ACCENTS
+            .iter()
+            .position(|(core, _)| *core == appearance.accent)
+            .unwrap_or(0);
+        let background_selected = BACKGROUNDS
+            .iter()
+            .position(|(tone, _)| *tone == appearance.background)
+            .unwrap_or(0);
+        let set_appearance = {
+            let core = self.services.core.clone();
+            move |change: &dyn Fn(&mut AppearanceSettings)| {
+                let mut next = appearance;
+                change(&mut next);
+                if next != appearance {
+                    core.dispatch(SettingsCommand::SetAppearance { appearance: next });
+                }
+            }
+        };
+        let set_appearance = std::rc::Rc::new(set_appearance);
+        let translucent = appearance.opacity < 100;
+        let appearance_panel = Panel::new()
+            .title("Appearance")
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(font_size::CAPTION))
+                            .text_color(t.muted)
+                            .child("Accent colour"),
+                    )
+                    .child(
+                        Swatches::new(
+                            "settings-accent",
+                            ACCENTS
+                                .iter()
+                                .map(|(_, ui)| (ui.label(), ui.colours().action)),
+                            accent_selected,
+                        )
+                        .on_select({
+                            let set = set_appearance.clone();
+                            move |index, _, _| {
+                                if let Some((accent, _)) = ACCENTS.get(index) {
+                                    set(&|a| a.accent = *accent);
+                                }
+                            }
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .mt(px(14.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(font_size::CAPTION))
+                            .text_color(t.muted)
+                            .child("Background"),
+                    )
+                    .child(
+                        Tabs::new(
+                            "settings-background",
+                            BACKGROUNDS.iter().map(|(_, label)| *label),
+                            background_selected,
+                        )
+                        .on_select({
+                            let set = set_appearance.clone();
+                            move |index, _, _| {
+                                if let Some((tone, _)) = BACKGROUNDS.get(index) {
+                                    set(&|a| a.background = *tone);
+                                }
+                            }
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .mt(px(14.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(font_size::CAPTION))
+                            .text_color(t.muted)
+                            .child("Window opacity"),
+                    )
+                    .child(
+                        VolumeSlider::new(
+                            "settings-opacity",
+                            fraction_from_opacity(appearance.opacity),
+                        )
+                        .without_icon()
+                        .text(format!("{}%", appearance.opacity))
+                        .width(220.0)
+                        .on_change({
+                            let set = set_appearance.clone();
+                            move |fraction, _, _| {
+                                let opacity = opacity_from_fraction(fraction);
+                                set(&|a| a.opacity = opacity);
+                            }
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .mt(px(14.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        Switch::new("settings-blur")
+                            .checked(appearance.blur)
+                            .label("Blur behind the window")
+                            .disabled(!translucent)
+                            .on_click({
+                                let set = set_appearance.clone();
+                                move |checked, _, _| {
+                                    let blur = *checked;
+                                    set(&|a| a.blur = blur);
+                                }
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(font_size::CAPTION))
+                            .text_color(t.muted)
+                            .child(
+                                "Blur needs window opacity below 100% and depends on your system.",
+                            ),
+                    ),
+            )
+            .child(player_bar_controls(appearance, set_appearance.clone(), cx));
+
         let devices_panel = self.grants_supported(cx).then(|| {
             let mut panel = Panel::new().title("Signed-in devices").child(
                 div()
@@ -452,6 +710,7 @@ impl Render for SettingsView {
                             .child(account_panel)
                             .child(library_panel)
                             .child(playback_panel)
+                            .child(appearance_panel)
                             .children(devices_panel),
                     ),
             )
@@ -491,6 +750,27 @@ mod tests {
         let summary = account_summary(&AccountState::Disconnected, Some(&saved)).unwrap();
         assert_eq!(summary.user, "bo");
         assert!(account_summary(&AccountState::Disconnected, None).is_none());
+    }
+
+    #[test]
+    fn the_opacity_slider_stays_in_range() {
+        assert_eq!(opacity_from_fraction(0.0), 50);
+        assert_eq!(opacity_from_fraction(0.5), 75);
+        assert_eq!(opacity_from_fraction(1.0), 100);
+        assert_eq!(opacity_from_fraction(3.0), 100);
+        assert_eq!(opacity_from_fraction(-1.0), 50);
+        for opacity in 50..=100 {
+            assert_eq!(
+                opacity_from_fraction(fraction_from_opacity(opacity)),
+                opacity
+            );
+        }
+    }
+
+    #[test]
+    fn the_accent_list_matches_the_ui_presets() {
+        let ui: Vec<_> = ACCENTS.iter().map(|(_, ui)| *ui).collect();
+        assert_eq!(ui, ndp_ui::theme::Accent::ALL);
     }
 
     #[test]

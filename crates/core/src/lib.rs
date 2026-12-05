@@ -74,8 +74,11 @@ pub use scrobble::{
 };
 pub use secrets::{MemorySecretStore, SecretStore, account_key};
 pub use settings::{
-    AccountRecord, AuthKind, DEFAULT_REMOTE_PORT, PairedDevice, PersistedSettings, RemoteSettings,
-    ReplayGainSetting, SETTINGS_FILE, Settings, default_song_columns,
+    Accent, AccountRecord, AppearanceSettings, AuthKind, BackgroundTone, DEFAULT_REMOTE_PORT,
+    DENSITY_RANGE, Density, GAP_RANGE, HEIGHT_RANGE, HomeSection, HomeSectionSetting,
+    OPACITY_RANGE, PairedDevice, PersistedSettings, PlayerBarAppearance, RemoteSettings,
+    ReplayGainSetting, SETTINGS_FILE, Settings, WaveStyle, WaveformSettings, default_home_sections,
+    default_song_columns,
 };
 pub use state::{
     AccountState, AudioFormat, ConnectedInfo, CountsInfo, CurrentOutput, DeviceInfo, LibraryInfo,

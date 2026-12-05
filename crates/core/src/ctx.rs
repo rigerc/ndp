@@ -1,5 +1,6 @@
 //! Shared context handed to every worker task.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -37,12 +38,24 @@ pub(crate) struct Ctx {
     pub load_cancel: AtomicBool,
     /// When the last successful load finished (ISO-8601 UTC), kept in memory.
     pub loaded_at: Mutex<Option<String>>,
+    /// Plays that could not be scrobbled yet, oldest first.
+    pub pending_scrobbles: Mutex<VecDeque<PendingScrobble>>,
+    /// Held while pending plays are submitted, so only one flush runs.
+    pub scrobble_flush: tokio::sync::Mutex<()>,
     /// Bumped whenever a connection attempt starts or the account changes, so
     /// older retry loops notice they are stale.
     pub account_epoch: AtomicU64,
     pub settings_dirty: AtomicBool,
     pub shutting_down: AtomicBool,
     pub shutdown_wake: Notify,
+}
+
+/// A finished play waiting to reach the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PendingScrobble {
+    pub song_id: String,
+    /// When the play started, in Unix milliseconds.
+    pub started_ms: i64,
 }
 
 pub(crate) struct CtxParts {
@@ -101,6 +114,8 @@ impl Ctx {
             load_lock: tokio::sync::Mutex::new(()),
             load_cancel: AtomicBool::new(false),
             loaded_at: Mutex::new(None),
+            pending_scrobbles: Mutex::new(VecDeque::new()),
+            scrobble_flush: tokio::sync::Mutex::new(()),
             account_epoch: AtomicU64::new(0),
             settings_dirty: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
@@ -116,6 +131,12 @@ impl Ctx {
 
     pub fn require_session(&self) -> Result<Arc<Session>> {
         self.session().ok_or(CoreError::NotConnected)
+    }
+
+    pub fn pending_scrobbles(&self) -> MutexGuard<'_, VecDeque<PendingScrobble>> {
+        self.pending_scrobbles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     // ---- settings --------------------------------------------------------

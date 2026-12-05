@@ -8,6 +8,7 @@
 //! * [`bench`]: the `--bench-view` frame-timing harness.
 
 pub mod actions;
+pub mod appearance;
 pub mod bench;
 pub mod bridge;
 pub mod covers;

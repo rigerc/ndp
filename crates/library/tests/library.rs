@@ -498,6 +498,83 @@ fn song_record_fields_round_trip() {
 // ---- queries --------------------------------------------------------------
 
 #[test]
+fn album_shelves_pick_and_order_their_albums() {
+    let lib = Library::session().unwrap();
+    seed(&lib);
+    let mut albums = Vec::new();
+    for (id, name, plays, played, rating, loved) in [
+        (
+            "al1",
+            "Kind of Blue",
+            2,
+            Some("2024-03-02T00:00:00Z"),
+            5,
+            true,
+        ),
+        (
+            "al2",
+            "Abbey Road",
+            9,
+            Some("2024-03-01T00:00:00Z"),
+            3,
+            false,
+        ),
+        ("al3", "Blue Train", 0, None, 4, true),
+    ] {
+        albums.push(AlbumRecord {
+            id: id.into(),
+            library_id: if id == "al3" { 2 } else { 1 },
+            name: name.into(),
+            play_count: plays,
+            last_played: played.map(str::to_owned),
+            rating,
+            loved,
+            created_at: Some("2024-01-01T00:00:00Z".into()),
+            ..AlbumRecord::default()
+        });
+    }
+    lib.upsert_albums(&albums).unwrap();
+    let shelf = |s: AlbumShelf, filter: &LibraryFilter| {
+        lib.album_shelf(filter, s, 10)
+            .unwrap()
+            .into_iter()
+            .map(|a| a.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        shelf(AlbumShelf::RecentlyPlayed, &ALL()),
+        ["Kind of Blue", "Abbey Road"]
+    );
+    assert_eq!(
+        shelf(AlbumShelf::MostPlayed, &ALL()),
+        ["Abbey Road", "Kind of Blue"]
+    );
+    assert_eq!(
+        shelf(AlbumShelf::Favourites, &ALL()),
+        ["Blue Train", "Kind of Blue"]
+    );
+    assert_eq!(
+        shelf(AlbumShelf::TopRated, &ALL()),
+        ["Kind of Blue", "Blue Train"]
+    );
+    assert_eq!(
+        shelf(AlbumShelf::Favourites, &LibraryFilter::only([1])),
+        ["Kind of Blue"]
+    );
+    assert_eq!(shelf(AlbumShelf::Random, &ALL()).len(), 3);
+    assert_eq!(
+        lib.album_shelf(&ALL(), AlbumShelf::Random, 2)
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // A play recorded this session moves its album to the front.
+    lib.record_play("al3-1").unwrap();
+    assert_eq!(shelf(AlbumShelf::RecentlyPlayed, &ALL())[0], "Blue Train");
+}
+
+#[test]
 fn album_filters_and_sorts() {
     let lib = Library::session().unwrap();
     seed(&lib);

@@ -22,11 +22,11 @@ pub struct StreamReader {
     inner: StreamDownload<TempStorageProvider>,
 }
 
-/// Builds the stream URL through the `/rest` client, then opens it with the
-/// shared HTTP client.
+/// Builds the stream URL through the `/rest` client, then opens it with
+/// `http`.
 ///
-/// The crate keeps its HTTP client private, so the caller passes the same
-/// [`reqwest::Client`] it gave to [`Client::with_http_client`].
+/// `http` should have no total request timeout: it would include reading the
+/// body and cut off a long download.
 pub async fn open_stream(
     client: &Client,
     http: &reqwest::Client,

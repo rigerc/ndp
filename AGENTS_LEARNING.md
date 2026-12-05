@@ -35,3 +35,6 @@ Append only.
 - Before synthetic input (ydotool, hyprctl) confirm the app window is focused, and prefer keyboard navigation. Input can land in the user's other windows.
 - cargo-packager 0.11.8 needs `"name"` in its config, writes `AppRun` with mode 0744 that appimagetool rejects, and its bundled `strip` fails on new system libraries (`NO_STRIP=1`).
 - Do not run two `flutter` builds in the same project at once; it reports spurious missing plugins.
+- A translucent window stacks alpha when a parent and child both paint `t.canvas`; paint each token in one region only, and keep dialogs and inputs on the opaque `*_solid` tokens. A `#[serde(default)]` struct still fails the whole file on a bad enum value; wrap fields in a lenient `deserialize_with`.
+- In Python, `open(p, 'w').write(open(p).read())` truncates the file before the read and leaves it empty. Never rewrite a file in one expression; read into a variable first.
+- gpui-component's window root paints `theme.tokens.background`, not `theme.colors.background`. Edit colours through `Theme::update`, which keeps the render tokens in step; `Theme::global_mut` leaves the stock opaque background under the whole window.

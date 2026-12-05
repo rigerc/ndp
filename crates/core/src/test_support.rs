@@ -174,6 +174,11 @@ pub struct Harness {
 impl Harness {
     /// `realtime` makes the null sink consume audio at playback speed.
     pub fn new(realtime: bool) -> Self {
+        Self::with_restored(realtime, None)
+    }
+
+    /// Like [`Self::new`], starting with a queue saved by the last run.
+    pub fn with_restored(realtime: bool, restored: Option<controller::RestoredQueue>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let library = Arc::new(Library::session().unwrap());
         library
@@ -214,7 +219,7 @@ impl Harness {
             tx,
             engine,
             provider.clone(),
-            Start { restored: None },
+            Start { restored },
         );
         Self {
             ctx,

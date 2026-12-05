@@ -11,7 +11,7 @@ use ndp_smart::Criteria;
 use serde::{Deserialize, Serialize};
 
 use crate::queue::RepeatMode;
-use crate::settings::ReplayGainSetting;
+use crate::settings::{AppearanceSettings, HomeSectionSetting, ReplayGainSetting};
 use crate::state::{DeviceInfo, OutputInfo};
 
 /// A request to core.
@@ -361,6 +361,17 @@ pub enum SettingsCommand {
     SetSongColumns {
         /// Column keys in order.
         columns: Vec<String>,
+    },
+    /// Replaces the appearance settings. Out-of-range values are clamped.
+    SetAppearance {
+        /// The new appearance.
+        appearance: AppearanceSettings,
+    },
+    /// Replaces the Home section order and visibility. Repeats are dropped and
+    /// missing sections appended.
+    SetHomeSections {
+        /// The sections in display order.
+        sections: Vec<HomeSectionSetting>,
     },
     /// Turns the phone remote on or off.
     SetRemoteEnabled {

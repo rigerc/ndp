@@ -3,8 +3,10 @@
 //! The walk is deliberately simple, in the shape of
 //! [`docs/decisions/session-library.md`](../../../docs/decisions/session-library.md):
 //! folders, artists, albums per folder, one unscoped song listing, playlists
-//! and one totals pass. A page that fails transiently is retried three times;
-//! only an empty page ends a walk. Rows are upserted as pages arrive and the
+//! and one totals pass. Every request (the folder and artist listings, each
+//! page and each playlist) that fails transiently is retried three times;
+//! only an empty page ends a walk, and a page that repeats every id already
+//! walked is an error. Rows are upserted as pages arrive and the
 //! rows the server no longer has are deleted in one transaction after the
 //! complete walk, so the UI never shows an empty library.
 //!
@@ -272,11 +274,9 @@ impl Source for RestSource<'_> {
 
     fn playlists(&self) -> impl Future<Output = Result<Vec<PlaylistRecord>, LoadError>> + Send {
         async move {
-            let list = self
-                .client
-                .get_playlists(None)
-                .await
-                .map_err(source_error)?;
+            let list =
+                retry(|| async { self.client.get_playlists(None).await.map_err(source_error) })
+                    .await?;
             // The native API says which playlists are smart and what their rules
             // are. Without it every playlist is shown as a regular one.
             let rules: HashMap<String, serde_json::Value> = match self.native {
@@ -295,15 +295,22 @@ impl Source for RestSource<'_> {
             };
             let mut playlists = Vec::with_capacity(list.len());
             for entry in list {
-                let full = match self.client.get_playlist(&entry.id).await {
-                    Ok(full) => full,
-                    // Deleted between the list and the read.
-                    Err(error) if error.api_error_code() == Some(SubsonicErrorCode::NotFound) => {
-                        continue;
+                let full = retry(|| async {
+                    match self.client.get_playlist(&entry.id).await {
+                        Ok(full) => Ok(Some(full)),
+                        // Deleted between the list and the read.
+                        Err(error)
+                            if error.api_error_code() == Some(SubsonicErrorCode::NotFound) =>
+                        {
+                            Ok(None)
+                        }
+                        Err(error) => Err(source_error(error)),
                     }
-                    Err(error) => return Err(source_error(error)),
-                };
-                playlists.push(playlist_record(full, rules.get(&entry.id)));
+                })
+                .await?;
+                if let Some(full) = full {
+                    playlists.push(playlist_record(full, rules.get(&entry.id)));
+                }
             }
             Ok(playlists)
         }
@@ -335,7 +342,7 @@ pub(crate) async fn run_cancellable<S: Source>(
     begin_load(library)?;
 
     check_cancel(cancel)?;
-    let libraries = source.folders().await?;
+    let libraries = retry(|| source.folders()).await?;
     library.upsert_libraries(&libraries)?;
     progress(LoadProgress {
         phase: LoadPhase::Folders,
@@ -344,7 +351,7 @@ pub(crate) async fn run_cancellable<S: Source>(
     });
 
     check_cancel(cancel)?;
-    let artists = source.artists().await?;
+    let artists = retry(|| source.artists()).await?;
     library.upsert_artists(&artists)?;
     mark_seen(
         library,
@@ -363,6 +370,9 @@ pub(crate) async fn run_cancellable<S: Source>(
     let mut album_library: HashMap<String, i64> = HashMap::new();
     let mut albums_done = 0u64;
     for folder in &libraries {
+        // Like the song walk below: an all-seen page means the server is
+        // ignoring `offset`, which would otherwise loop forever.
+        let mut walked_albums: HashSet<String> = HashSet::new();
         let mut offset = 0u32;
         loop {
             check_cancel(cancel)?;
@@ -370,6 +380,17 @@ pub(crate) async fn run_cancellable<S: Source>(
             if page.is_empty() {
                 break;
             }
+            if page.iter().all(|album| walked_albums.contains(&album.id)) {
+                return Err(LoadError::source(
+                    format!(
+                        "album page for folder {} at offset {offset} repeated every id; \
+                         the server may ignore offset",
+                        folder.id
+                    ),
+                    false,
+                ));
+            }
+            walked_albums.extend(page.iter().map(|album| album.id.clone()));
             offset = offset.saturating_add(page.len() as u32);
             for album in &mut page {
                 album.library_id = folder.id;
@@ -467,7 +488,8 @@ pub(crate) async fn run_cancellable<S: Source>(
     // Reconciliation comes before the totals pass so the counts describe the
     // rows that are actually left. It only runs after every page arrived.
     check_cancel(cancel)?;
-    reconcile(library)?;
+    let folder_ids: Vec<i64> = libraries.iter().map(|folder| folder.id).collect();
+    reconcile(library, &folder_ids)?;
 
     let album_ids: Vec<String> = album_library.keys().cloned().collect();
     library.refresh_album_totals(&album_ids)?;
@@ -577,6 +599,8 @@ pub(crate) async fn run_with_source<S: Source>(ctx: &Arc<Ctx>, source: &S) -> Re
                 error: None,
             });
             ctx.hub.emit_library(LibraryEvent::PlaylistsChanged);
+            // The queue saved by the last run waits for these rows.
+            let _ = ctx.player.send(crate::controller::CtlMsg::LibraryLoaded);
             Ok(())
         }
         Err(LoadError::Cancelled) => {
@@ -681,9 +705,10 @@ fn mark_seen<'a>(
 /// Deletes what a complete walk did not see.
 ///
 /// Songs go first (with their tags), then albums and artists are only dropped
-/// when no visible song or album still points at them. Playlists are not
-/// touched: `replace_playlists` already wrote the full set.
-fn reconcile(library: &Library) -> Result<(), LoadError> {
+/// when no visible song or album still points at them, and libraries when
+/// the server no longer lists them as a folder and no row points at them.
+/// Playlists are not touched: `replace_playlists` already wrote the full set.
+fn reconcile(library: &Library, folder_ids: &[i64]) -> Result<(), LoadError> {
     library.transaction(|tx| {
         tx.execute(
             "DELETE FROM song_tags
@@ -707,6 +732,25 @@ fn reconcile(library: &Library) -> Result<(), LoadError> {
                 AND NOT EXISTS (SELECT 1 FROM albums WHERE albums.artist_id = artists.id)
                 AND NOT EXISTS (SELECT 1 FROM songs
                                  WHERE songs.artist_id = artists.id AND songs.missing = 0)",
+            [],
+        )?;
+        tx.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS load_seen_libraries (id INTEGER PRIMARY KEY);
+             DELETE FROM temp.load_seen_libraries;",
+        )?;
+        {
+            let mut insert = tx.prepare_cached(
+                "INSERT OR IGNORE INTO temp.load_seen_libraries (id) VALUES (?1)",
+            )?;
+            for id in folder_ids {
+                insert.execute([id])?;
+            }
+        }
+        tx.execute(
+            "DELETE FROM libraries
+              WHERE id NOT IN (SELECT id FROM temp.load_seen_libraries)
+                AND NOT EXISTS (SELECT 1 FROM albums WHERE albums.library_id = libraries.id)
+                AND NOT EXISTS (SELECT 1 FROM songs WHERE songs.library_id = libraries.id)",
             [],
         )?;
         Ok(())
@@ -947,6 +991,12 @@ mod tests {
         /// Per-call failures, consumed in order.
         song_failures: Mutex<VecDeque<(String, bool)>>,
         playlists: Vec<PlaylistRecord>,
+        /// Return the first album page on every call, to simulate a server
+        /// that ignores `offset`.
+        repeat_albums: Mutex<bool>,
+        /// Per-call folder failures, consumed in order.
+        folder_failures: Mutex<VecDeque<(String, bool)>>,
+        folder_calls: AtomicUsize,
         album_calls: AtomicUsize,
         song_calls: AtomicUsize,
     }
@@ -975,7 +1025,14 @@ mod tests {
 
     impl Source for FakeSource {
         fn folders(&self) -> impl Future<Output = Result<Vec<LibraryRecord>, LoadError>> + Send {
-            async move { Ok(self.folders.clone()) }
+            async move {
+                self.folder_calls.fetch_add(1, Ordering::SeqCst);
+                if let Some((message, retryable)) = self.folder_failures.lock().unwrap().pop_front()
+                {
+                    return Err(LoadError::Source { message, retryable });
+                }
+                Ok(self.folders.clone())
+            }
         }
 
         fn artists(&self) -> impl Future<Output = Result<Vec<ArtistRecord>, LoadError>> + Send {
@@ -995,7 +1052,11 @@ mod tests {
                     .get(&folder_id)
                     .map(Vec::as_slice)
                     .unwrap_or_default();
-                let start = offset as usize;
+                let start = if *self.repeat_albums.lock().unwrap() {
+                    0
+                } else {
+                    offset as usize
+                };
                 if start >= albums.len() {
                     return Ok(Vec::new());
                 }
@@ -1304,6 +1365,77 @@ mod tests {
         );
         // The pages that arrived before the repeat are still there.
         assert!(library.song("s1").unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_repeated_album_page_errors_instead_of_looping() {
+        let library = Library::session().unwrap();
+        seed_old(&library);
+        let source = sample_source();
+        *source.repeat_albums.lock().unwrap() = true;
+
+        let error = run(&library, &source, |_| {}).await.expect_err("stall");
+
+        assert!(
+            matches!(
+                error,
+                LoadError::Source {
+                    retryable: false,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        // Folder 1 has two one-album pages: the first, then the repeat.
+        assert_eq!(source.album_calls(), 2);
+        assert!(library.song("old").unwrap().is_some(), "old song kept");
+    }
+
+    #[tokio::test]
+    async fn a_retryable_folder_listing_is_retried_then_loaded() {
+        let library = Library::session().unwrap();
+        let source = sample_source();
+        source
+            .folder_failures
+            .lock()
+            .unwrap()
+            .push_back(("502 bad gateway".into(), true));
+
+        let report = run(&library, &source, |_| {}).await.expect("load");
+
+        assert_eq!(report.libraries, 2);
+        assert_eq!(source.folder_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_folder_removed_on_the_server_is_deleted_after_a_complete_load() {
+        let library = Library::session().unwrap();
+        let mut source = sample_source();
+        run(&library, &source, |_| {}).await.expect("first load");
+        assert_eq!(library.libraries().unwrap().len(), 2);
+
+        source.folders.retain(|folder| folder.id != 2);
+        source.albums.remove(&2);
+        let remaining: Vec<SongRecord> = source
+            .songs
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|song| song.album_id.as_deref() != Some("a3"))
+            .cloned()
+            .collect();
+        source.set_songs(remaining);
+        run(&library, &source, |_| {}).await.expect("second load");
+
+        assert_eq!(
+            library
+                .libraries()
+                .unwrap()
+                .iter()
+                .map(|entry| entry.id)
+                .collect::<Vec<_>>(),
+            vec![1]
+        );
     }
 
     #[tokio::test]

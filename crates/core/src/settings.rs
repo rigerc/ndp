@@ -94,6 +94,341 @@ impl Default for RemoteSettings {
     }
 }
 
+/// Reads `T`, or the default when the value is of the wrong type or an
+/// unknown variant, so a bad appearance value never fails the whole file.
+fn lenient<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// Like [`lenient`], with an explicit fallback.
+fn lenient_or<'de, D, T>(deserializer: D, fallback: T) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or(fallback))
+}
+
+fn opacity_or_opaque<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<u8, D::Error> {
+    lenient_or(d, 100)
+}
+
+fn gap_or_default<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<u8, D::Error> {
+    lenient_or(d, 2)
+}
+
+fn height_or_default<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<u8, D::Error> {
+    lenient_or(d, 38)
+}
+
+fn true_or_default<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
+    lenient_or(d, true)
+}
+
+/// The accent colour preset.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Accent {
+    /// The brand violet.
+    #[default]
+    Violet,
+    /// Cyan.
+    Cyan,
+    /// Magenta.
+    Magenta,
+    /// Green.
+    Green,
+    /// Amber.
+    Amber,
+}
+
+/// The background tone preset.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BackgroundTone {
+    /// The brand midnight blue.
+    #[default]
+    Midnight,
+    /// A desaturated grey-blue.
+    Neutral,
+    /// Near black.
+    Black,
+}
+
+/// How the waveform seek bar is drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WaveStyle {
+    /// Vertical bars.
+    #[default]
+    Bars,
+    /// Bars mirrored around the centre line.
+    Mirrored,
+    /// A single line.
+    Line,
+    /// A plain progress bar.
+    Plain,
+}
+
+/// How many waveform bars are drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Density {
+    /// Fit the width.
+    #[default]
+    Auto,
+    /// A fixed count, `24..=160`.
+    Fixed(u16),
+}
+
+/// The waveform density range.
+pub const DENSITY_RANGE: std::ops::RangeInclusive<u16> = 24..=160;
+/// The waveform gap range in pixels.
+pub const GAP_RANGE: std::ops::RangeInclusive<u8> = 0..=4;
+/// The waveform height range in pixels.
+pub const HEIGHT_RANGE: std::ops::RangeInclusive<u8> = 24..=56;
+/// The window opacity range in percent.
+pub const OPACITY_RANGE: std::ops::RangeInclusive<u8> = 50..=100;
+
+/// The waveform seek bar's look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WaveformSettings {
+    /// Drawing style.
+    #[serde(deserialize_with = "lenient")]
+    pub style: WaveStyle,
+    /// Bar count.
+    #[serde(deserialize_with = "lenient")]
+    pub density: Density,
+    /// Gap between bars, in pixels.
+    #[serde(deserialize_with = "gap_or_default")]
+    pub gap: u8,
+    /// Height in pixels.
+    #[serde(deserialize_with = "height_or_default")]
+    pub height: u8,
+    /// Rounded bar ends.
+    #[serde(deserialize_with = "true_or_default")]
+    pub rounded: bool,
+    /// Show the playhead line.
+    #[serde(deserialize_with = "true_or_default")]
+    pub playhead: bool,
+}
+
+impl Default for WaveformSettings {
+    fn default() -> Self {
+        Self {
+            style: WaveStyle::Bars,
+            density: Density::Auto,
+            gap: 2,
+            height: 38,
+            rounded: true,
+            playhead: true,
+        }
+    }
+}
+
+impl WaveformSettings {
+    /// Clamps every number into its range.
+    pub fn sanitize(&mut self) {
+        if let Density::Fixed(n) = self.density {
+            self.density = Density::Fixed(n.clamp(*DENSITY_RANGE.start(), *DENSITY_RANGE.end()));
+        }
+        self.gap = self.gap.clamp(*GAP_RANGE.start(), *GAP_RANGE.end());
+        self.height = self
+            .height
+            .clamp(*HEIGHT_RANGE.start(), *HEIGHT_RANGE.end());
+    }
+}
+
+/// The player bar's own transparency. By default it follows the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PlayerBarAppearance {
+    /// Use the window's opacity and blur instead of the values below.
+    #[serde(deserialize_with = "true_or_default")]
+    pub match_window: bool,
+    /// Bar opacity in percent, `50..=100`.
+    #[serde(deserialize_with = "opacity_or_opaque")]
+    pub opacity: u8,
+    /// Blur behind a translucent bar, where the system supports it.
+    #[serde(deserialize_with = "lenient")]
+    pub blur: bool,
+}
+
+impl Default for PlayerBarAppearance {
+    fn default() -> Self {
+        Self {
+            match_window: true,
+            opacity: 100,
+            blur: false,
+        }
+    }
+}
+
+/// Colours, window transparency and the waveform look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppearanceSettings {
+    /// Accent preset.
+    #[serde(deserialize_with = "lenient")]
+    pub accent: Accent,
+    /// Background tone preset.
+    #[serde(deserialize_with = "lenient")]
+    pub background: BackgroundTone,
+    /// Window opacity in percent, `50..=100`.
+    #[serde(deserialize_with = "opacity_or_opaque")]
+    pub opacity: u8,
+    /// Blur behind a translucent window, where the system supports it.
+    #[serde(deserialize_with = "lenient")]
+    pub blur: bool,
+    /// The player bar's transparency.
+    #[serde(deserialize_with = "lenient")]
+    pub player_bar: PlayerBarAppearance,
+    /// The waveform seek bar.
+    #[serde(deserialize_with = "lenient")]
+    pub waveform: WaveformSettings,
+}
+
+impl Default for AppearanceSettings {
+    fn default() -> Self {
+        Self {
+            accent: Accent::Violet,
+            background: BackgroundTone::Midnight,
+            opacity: 100,
+            blur: false,
+            player_bar: PlayerBarAppearance::default(),
+            waveform: WaveformSettings::default(),
+        }
+    }
+}
+
+impl AppearanceSettings {
+    /// Clamps every number into its range.
+    pub fn sanitize(&mut self) {
+        self.opacity = self
+            .opacity
+            .clamp(*OPACITY_RANGE.start(), *OPACITY_RANGE.end());
+        self.player_bar.opacity = self
+            .player_bar
+            .opacity
+            .clamp(*OPACITY_RANGE.start(), *OPACITY_RANGE.end());
+        self.waveform.sanitize();
+    }
+
+    /// The opacity and blur the player bar shows: the window's while it
+    /// matches the window, otherwise its own.
+    pub fn player_bar_look(&self) -> (u8, bool) {
+        if self.player_bar.match_window {
+            (self.opacity, self.blur)
+        } else {
+            (self.player_bar.opacity, self.player_bar.blur)
+        }
+    }
+}
+
+/// A section of the Home page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HomeSection {
+    /// One recently added album, shown large.
+    Featured,
+    /// Albums by date added, newest first.
+    RecentlyAdded,
+    /// Albums by when they were last played.
+    RecentlyPlayed,
+    /// Albums by play count.
+    MostPlayed,
+    /// Albums marked as favourites.
+    Favourites,
+    /// Albums rated four stars or more.
+    TopRated,
+    /// A random pick of albums.
+    Random,
+    /// Playlists.
+    Playlists,
+}
+
+impl HomeSection {
+    /// Every section in its default order.
+    pub const ALL: [HomeSection; 8] = [
+        HomeSection::Featured,
+        HomeSection::RecentlyAdded,
+        HomeSection::RecentlyPlayed,
+        HomeSection::Favourites,
+        HomeSection::Playlists,
+        HomeSection::MostPlayed,
+        HomeSection::TopRated,
+        HomeSection::Random,
+    ];
+
+    /// Whether the section shows on a fresh install.
+    pub fn shown_by_default(self) -> bool {
+        !matches!(
+            self,
+            HomeSection::MostPlayed | HomeSection::TopRated | HomeSection::Random
+        )
+    }
+}
+
+/// One Home section and whether it shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HomeSectionSetting {
+    /// The section.
+    pub section: HomeSection,
+    /// Shown on Home.
+    pub visible: bool,
+}
+
+/// The Home sections in their default order and visibility.
+pub fn default_home_sections() -> Vec<HomeSectionSetting> {
+    HomeSection::ALL
+        .into_iter()
+        .map(|section| HomeSectionSetting {
+            section,
+            visible: section.shown_by_default(),
+        })
+        .collect()
+}
+
+/// Makes a section list complete: drops repeats, then appends any section it is
+/// missing (one a newer version added) with its default visibility.
+pub fn normalize_home_sections(sections: &mut Vec<HomeSectionSetting>) {
+    let mut seen = std::collections::HashSet::new();
+    sections.retain(|s| seen.insert(s.section));
+    for section in HomeSection::ALL {
+        if !seen.contains(&section) {
+            sections.push(HomeSectionSetting {
+                section,
+                visible: section.shown_by_default(),
+            });
+        }
+    }
+}
+
+/// Reads the Home sections, skipping entries this version does not know.
+fn lenient_home_sections<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<HomeSectionSetting>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    let entries = match value {
+        serde_json::Value::Array(entries) => entries,
+        _ => return Ok(default_home_sections()),
+    };
+    let mut sections: Vec<HomeSectionSetting> = entries
+        .into_iter()
+        .filter_map(|entry| serde_json::from_value(entry).ok())
+        .collect();
+    normalize_home_sections(&mut sections);
+    Ok(sections)
+}
+
 /// The song table columns shown by default.
 pub fn default_song_columns() -> Vec<String> {
     ["title", "artist", "album", "duration"]
@@ -124,6 +459,12 @@ pub struct Settings {
     pub remote: RemoteSettings,
     /// The signed-in account, if any.
     pub account: Option<AccountRecord>,
+    /// Colours, transparency and the waveform look.
+    #[serde(deserialize_with = "lenient")]
+    pub appearance: AppearanceSettings,
+    /// Home sections in display order, each shown or hidden.
+    #[serde(deserialize_with = "lenient_home_sections")]
+    pub home_sections: Vec<HomeSectionSetting>,
 }
 
 impl Default for Settings {
@@ -138,6 +479,8 @@ impl Default for Settings {
             song_columns: default_song_columns(),
             remote: RemoteSettings::default(),
             account: None,
+            appearance: AppearanceSettings::default(),
+            home_sections: default_home_sections(),
         }
     }
 }
@@ -208,6 +551,8 @@ impl PersistedSettings {
         if self.settings.remote.port == 0 {
             self.settings.remote.port = DEFAULT_REMOTE_PORT;
         }
+        self.settings.appearance.sanitize();
+        normalize_home_sections(&mut self.settings.home_sections);
         if self.settings.song_columns.is_empty() {
             self.settings.song_columns = default_song_columns();
         }
@@ -297,6 +642,141 @@ mod tests {
         assert_eq!(s.settings.volume, 100);
         assert_eq!(s.settings.remote.port, DEFAULT_REMOTE_PORT);
         assert_eq!(s.settings.song_columns, default_song_columns());
+    }
+
+    #[test]
+    fn an_old_file_without_appearance_loads_the_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(SETTINGS_FILE),
+            r#"{"settings":{"volume":30}}"#,
+        )
+        .unwrap();
+        let s = PersistedSettings::load(dir.path());
+        assert_eq!(s.settings.volume, 30);
+        assert_eq!(s.settings.appearance, AppearanceSettings::default());
+    }
+
+    #[test]
+    fn bad_appearance_values_fall_back_without_failing_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(SETTINGS_FILE),
+            r#"{"settings":{"volume":30,"appearance":{
+                "accent":"chartreuse","background":"black","opacity":"lots","blur":true,
+                "playerBar":{"matchWindow":"no","opacity":-3,"blur":true},
+                "waveform":{"style":"zigzag","density":{"fixed":9000},"gap":7,"height":"tall","rounded":false}}}}"#,
+        )
+        .unwrap();
+        let s = PersistedSettings::load(dir.path());
+        assert!(!dir.path().join("settings.json.bad").exists());
+        assert_eq!(s.settings.volume, 30);
+        let a = s.settings.appearance;
+        assert_eq!(a.accent, Accent::Violet);
+        assert_eq!(a.background, BackgroundTone::Black);
+        assert_eq!(a.opacity, 100);
+        assert!(a.blur);
+        assert!(a.player_bar.match_window);
+        assert_eq!(a.player_bar.opacity, 100);
+        assert!(a.player_bar.blur);
+        assert_eq!(a.waveform.style, WaveStyle::Bars);
+        assert_eq!(a.waveform.density, Density::Fixed(160));
+        assert_eq!(a.waveform.gap, 4);
+        assert_eq!(a.waveform.height, 38);
+        assert!(!a.waveform.rounded);
+        assert!(a.waveform.playhead);
+    }
+
+    #[test]
+    fn appearance_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = PersistedSettings::default();
+        s.settings.appearance = AppearanceSettings {
+            accent: Accent::Amber,
+            background: BackgroundTone::Neutral,
+            opacity: 70,
+            blur: true,
+            player_bar: PlayerBarAppearance {
+                match_window: false,
+                opacity: 85,
+                blur: false,
+            },
+            waveform: WaveformSettings {
+                style: WaveStyle::Mirrored,
+                density: Density::Fixed(80),
+                ..WaveformSettings::default()
+            },
+        };
+        s.save(dir.path()).unwrap();
+        assert_eq!(PersistedSettings::load(dir.path()).settings, s.settings);
+    }
+
+    #[test]
+    fn the_player_bar_follows_the_window_until_set_apart() {
+        let mut a = AppearanceSettings {
+            opacity: 70,
+            blur: true,
+            player_bar: PlayerBarAppearance {
+                match_window: true,
+                opacity: 90,
+                blur: false,
+            },
+            ..AppearanceSettings::default()
+        };
+        assert_eq!(a.player_bar_look(), (70, true));
+        a.player_bar.match_window = false;
+        assert_eq!(a.player_bar_look(), (90, false));
+        a.player_bar.opacity = 10;
+        a.sanitize();
+        assert_eq!(a.player_bar_look(), (50, false));
+    }
+
+    #[test]
+    fn home_sections_keep_their_order_and_gain_new_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(SETTINGS_FILE),
+            r#"{"settings":{"homeSections":[
+                {"section":"playlists","visible":true},
+                {"section":"someFutureSection","visible":true},
+                {"section":"featured","visible":false},
+                {"section":"playlists","visible":false},
+                "junk"]}}"#,
+        )
+        .unwrap();
+        let sections = PersistedSettings::load(dir.path()).settings.home_sections;
+        assert_eq!(sections.len(), HomeSection::ALL.len());
+        assert_eq!(
+            sections[0],
+            HomeSectionSetting {
+                section: HomeSection::Playlists,
+                visible: true
+            }
+        );
+        assert_eq!(
+            sections[1],
+            HomeSectionSetting {
+                section: HomeSection::Featured,
+                visible: false
+            }
+        );
+        let random = sections
+            .iter()
+            .find(|s| s.section == HomeSection::Random)
+            .unwrap();
+        assert!(!random.visible);
+    }
+
+    #[test]
+    fn a_file_without_home_sections_gets_the_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(SETTINGS_FILE), r#"{"settings":{}}"#).unwrap();
+        let s = PersistedSettings::load(dir.path());
+        assert_eq!(s.settings.home_sections, default_home_sections());
+        let mut bad = PersistedSettings::default();
+        bad.settings.home_sections = Vec::new();
+        bad.sanitize();
+        assert_eq!(bad.settings.home_sections, default_home_sections());
     }
 
     #[test]

@@ -257,6 +257,46 @@ impl AlbumSort {
     }
 }
 
+/// A selection of albums for a Home shelf.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlbumShelf {
+    /// Newest first.
+    RecentlyAdded,
+    /// Played albums, most recent play first.
+    RecentlyPlayed,
+    /// Played albums, most plays first.
+    MostPlayed,
+    /// Albums marked as favourites, by name.
+    Favourites,
+    /// Albums rated four stars or more, best first.
+    TopRated,
+    /// A random pick.
+    Random,
+}
+
+impl AlbumShelf {
+    /// The shelf's `WHERE` condition, if any, and its `ORDER BY`.
+    fn sql(self) -> (Option<&'static str>, &'static str) {
+        match self {
+            AlbumShelf::RecentlyAdded => (None, "a.created_at DESC, a.rid DESC"),
+            AlbumShelf::RecentlyPlayed => (
+                Some("a.last_played IS NOT NULL AND a.last_played <> ''"),
+                "a.last_played DESC, a.rid DESC",
+            ),
+            AlbumShelf::MostPlayed => (
+                Some("a.play_count > 0"),
+                "a.play_count DESC, a.last_played DESC, a.rid DESC",
+            ),
+            AlbumShelf::Favourites => (Some("a.loved = 1"), "a.name COLLATE NOCASE ASC, a.rid ASC"),
+            AlbumShelf::TopRated => (
+                Some("a.rating >= 4"),
+                "a.rating DESC, a.name COLLATE NOCASE ASC, a.rid ASC",
+            ),
+            AlbumShelf::Random => (None, "RANDOM()"),
+        }
+    }
+}
+
 impl Library {
     /// The libraries known from the last sync.
     pub fn libraries(&self) -> Result<Vec<LibraryRecord>> {
@@ -316,6 +356,30 @@ impl Library {
             0,
             limit,
         )
+    }
+
+    /// Up to `limit` albums for a Home shelf.
+    pub fn album_shelf(
+        &self,
+        library: &LibraryFilter,
+        shelf: AlbumShelf,
+        limit: u32,
+    ) -> Result<Vec<AlbumRow>> {
+        let (condition, order) = shelf.sql();
+        let mut w = Where::new(library, "a.library_id");
+        if let Some(condition) = condition {
+            w.push(condition, []);
+        }
+        let sql = format!(
+            "SELECT {} FROM albums a WHERE {} ORDER BY {order} LIMIT {limit}",
+            AlbumRow::COLUMNS,
+            w.sql(),
+        );
+        self.read(|c| {
+            let mut st = c.prepare_cached(&sql)?;
+            let rows = st.query_map(params_from_iter(w.params), AlbumRow::from_row)?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
     }
 
     /// One album and its songs in disc and track order.

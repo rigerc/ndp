@@ -1007,6 +1007,8 @@ pub(crate) async fn smart_preview(
     State(st): State<AppState>,
     ApiJson(body): ApiJson<schema::SmartPreviewRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    // Rules matched against an unloaded library would report 0 songs.
+    ensure_library_loaded(&st.core)?;
     let criteria = ndp_smart::Criteria::from_value(body.criteria).map_err(|e| {
         ApiError::invalid_rules(vec![schema::ProblemIssue {
             path: "$".into(),

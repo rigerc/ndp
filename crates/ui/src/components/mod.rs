@@ -28,7 +28,7 @@ pub use dialog::{DIALOG_CONTEXT, Dialog, Dismiss};
 pub use filter::{FilterBar, FilterField, SelectField};
 pub use icon::Icon;
 pub use layout::{CapsLabel, EmptyNote, PageTitle, SectionTitle};
-pub use misc::{Kbd, Panel, SideLink, StarRating, StatusDot, Tabs};
+pub use misc::{Kbd, Panel, SideLink, StarRating, StatusDot, Swatches, Tabs};
 pub use seek::{VolumeSlider, WaveSeek};
 pub use track::TrackMeta;
 pub use transport::Transport;

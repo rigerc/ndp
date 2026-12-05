@@ -11,14 +11,16 @@
 //! and screenshots never touch the real config or keyring.
 
 use anyhow::{Context as _, Result};
-use gpui_kit::{AppContext, QuitMode, Size, TitlebarOptions, WindowOptions, px};
+use gpui_kit::{
+    AppContext, QuitMode, Size, TitlebarOptions, WindowBackgroundAppearance, WindowOptions, px,
+};
 use ndp_ui::{assets::Assets, gallery::Gallery};
 
 use ndp_app::bridge::Services;
 use ndp_app::media::MediaBridge;
 use ndp_app::shell::Shell;
 use ndp_app::startup::{self, StartOptions};
-use ndp_app::{actions, bench};
+use ndp_app::{actions, appearance, bench};
 
 /// What the command line asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,7 +64,11 @@ fn project_name() -> Result<String> {
         .to_owned())
 }
 
-fn window_options(title: String, min: (f32, f32)) -> WindowOptions {
+fn window_options(
+    title: String,
+    min: (f32, f32),
+    background: WindowBackgroundAppearance,
+) -> WindowOptions {
     WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some(title.into()),
@@ -72,6 +78,7 @@ fn window_options(title: String, min: (f32, f32)) -> WindowOptions {
             width: px(min.0),
             height: px(min.1),
         }),
+        window_background: background,
         ..Default::default()
     }
 }
@@ -123,8 +130,10 @@ fn main() -> Result<()> {
                         async move { core.shutdown() }
                     })
                     .detach();
+                    // Apply the saved appearance before the window opens.
+                    let look = appearance::install(&services.model, cx);
                     gpui_kit::open_window(
-                        window_options(title.clone(), (1100.0, 720.0)),
+                        window_options(title.clone(), (1100.0, 720.0), look.window_background()),
                         cx,
                         |window, cx| {
                             let media = MediaBridge::start(&services, window, cx);
@@ -134,14 +143,23 @@ fn main() -> Result<()> {
                     .map(|_| ())
                 }
                 (Launch::Gallery, _) => gpui_kit::open_window(
-                    window_options(title.clone(), (640.0, 480.0)),
+                    window_options(
+                        title.clone(),
+                        (640.0, 480.0),
+                        WindowBackgroundAppearance::Opaque,
+                    ),
                     cx,
                     |_, cx| cx.new(|_| Gallery::new()),
                 )
                 .map(|_| ()),
-                (Launch::BenchView, _) => {
-                    bench::open(window_options(title.clone(), (1100.0, 720.0)), cx)
-                }
+                (Launch::BenchView, _) => bench::open(
+                    window_options(
+                        title.clone(),
+                        (1100.0, 720.0),
+                        WindowBackgroundAppearance::Opaque,
+                    ),
+                    cx,
+                ),
                 (Launch::Desktop, None) => unreachable!("desktop launch always starts core"),
             };
             if let Err(error) = opened {

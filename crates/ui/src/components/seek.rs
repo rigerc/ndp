@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Bounds, CursorStyle, DispatchPhase, ElementId, InteractiveElement, IntoElement,
     MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, SharedString,
@@ -125,6 +126,8 @@ pub struct VolumeSlider {
     id: ElementId,
     value: f32,
     width: f32,
+    icon: bool,
+    text: Option<SharedString>,
     on_change: Option<ValueHandler<f32>>,
 }
 
@@ -135,6 +138,8 @@ impl VolumeSlider {
             id: id.into(),
             value: value.clamp(0.0, 1.0),
             width: 104.0,
+            icon: true,
+            text: None,
             on_change: None,
         }
     }
@@ -142,6 +147,19 @@ impl VolumeSlider {
     /// Track width in pixels. Defaults to 104.
     pub fn width(mut self, width: f32) -> Self {
         self.width = width;
+        self
+    }
+
+    /// Hides the speaker icon, for sliders that are not about volume.
+    pub fn without_icon(mut self) -> Self {
+        self.icon = false;
+        self
+    }
+
+    /// Replaces the percentage label, for sliders whose track does not map
+    /// straight to 0–100%.
+    pub fn text(mut self, text: impl Into<SharedString>) -> Self {
+        self.text = Some(text.into());
         self
     }
 
@@ -202,14 +220,16 @@ impl RenderOnce for VolumeSlider {
             .items_center()
             .gap(px(8.0))
             .text_color(t.muted)
-            .child(super::Icon::new("volume").size(px(18.0)).color(t.muted))
+            .when(self.icon, |el| {
+                el.child(super::Icon::new("volume").size(px(18.0)).color(t.muted))
+            })
             .child(track)
             .child(
                 div()
                     .w(px(30.0))
                     .text_size(px(font_size::LABEL))
                     .font_family(crate::theme::FONT_MONO)
-                    .child(Self::label(value)),
+                    .child(self.text.unwrap_or_else(|| Self::label(value))),
             )
     }
 }

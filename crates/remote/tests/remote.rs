@@ -462,6 +462,13 @@ async fn library_routes_report_an_unloaded_catalog() {
         );
     }
 
+    // A smart rule preview would otherwise report 0 matches.
+    let rules = json!({"criteria": {"all": [{"is": {"loved": true}}]}});
+    let res = run.post(&token, "/smart/preview", rules).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let problem: Value = res.json().await.unwrap();
+    assert_eq!(problem["type"], "urn:segue:problem:libraryNotLoaded");
+
     // The state still answers, so the phone can show the load.
     let res = run.get(&token, "/state").await;
     assert_eq!(res.status(), StatusCode::OK);

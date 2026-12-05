@@ -98,7 +98,8 @@ impl Library {
 
     // ---- upserts used by the loader --------------------------------------
 
-    /// Replaces the set of libraries.
+    /// Inserts or updates libraries. The loader removes the ones the server
+    /// no longer lists after a complete walk.
     pub fn upsert_libraries(&self, libraries: &[LibraryRecord]) -> Result<()> {
         self.transaction(|tx| {
             for l in libraries {

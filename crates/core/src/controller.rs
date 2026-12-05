@@ -36,7 +36,7 @@ use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::command::{PlayerCommand, Reply};
-use crate::ctx::Ctx;
+use crate::ctx::{Ctx, PendingScrobble};
 use crate::dto::SongInfo;
 use crate::error::{CoreError, Result};
 use crate::events::LibraryEvent;
@@ -103,6 +103,8 @@ pub(crate) enum CtlMsg {
     SongChanged(String),
     /// The server's saved queue, read after connecting.
     ServerQueue(Option<RestorableQueue>),
+    /// A session load finished: resolve the queue saved by the last run.
+    LibraryLoaded,
     /// The account went away: stop and clear the queue.
     SignedOut,
     /// Switch the audio device.
@@ -120,15 +122,17 @@ enum NextState {
     Failed(u64),
 }
 
-/// What the controller needs to start. The restored queue is applied before
-/// the first message is handled.
+/// What the controller needs to start. The restored queue is resolved
+/// against the library once a load has filled it.
 pub(crate) struct Start {
     pub restored: Option<RestoredQueue>,
 }
 
-/// A queue read back from `queue.json`.
+/// A queue read back from `queue.json`: song ids only, because the session
+/// library is empty until the first load and the rows are looked up then.
 pub(crate) struct RestoredQueue {
-    pub rows: Vec<SongRow>,
+    pub ids: Vec<String>,
+    /// Index into `ids`.
     pub current: Option<usize>,
     pub position_ms: u64,
 }
@@ -142,6 +146,9 @@ struct Controller {
     playback: PlaybackState,
     now_playing: NowPlaying,
     restorable: Option<RestorableQueue>,
+    /// The queue from the last run, waiting for the library to load. While it
+    /// is pending and the queue is empty, `queue.json` is not overwritten.
+    pending_restore: Option<RestoredQueue>,
     epoch: u64,
     loaded_uid: Option<u64>,
     pending_uid: Option<u64>,
@@ -191,6 +198,7 @@ pub(crate) fn spawn(
         playback,
         now_playing: NowPlaying::default(),
         restorable: None,
+        pending_restore: start.restored,
         epoch: 0,
         loaded_uid: None,
         pending_uid: None,
@@ -202,7 +210,7 @@ pub(crate) fn spawn(
         tracker: None,
         ticks: 0,
     };
-    controller.apply_restored(start.restored);
+    controller.resolve_pending_restore(ctx.loaded_at().is_some());
     ctx.rt.spawn(controller.run(rx));
 }
 
@@ -235,7 +243,12 @@ impl Controller {
                 let _ = reply.send(self.player_command(cmd).map(|()| Reply::Ack));
             }
             CtlMsg::Queue(edit, reply) => {
-                let _ = reply.send(self.queue_edit(edit).map(|()| Reply::Ack));
+                let result = self.queue_edit(edit);
+                // The user built a new queue; the old one is no longer wanted.
+                if !self.queue.is_empty() {
+                    self.pending_restore = None;
+                }
+                let _ = reply.send(result.map(|()| Reply::Ack));
             }
             CtlMsg::Engine(event) => self.engine_event(event),
             CtlMsg::Opened {
@@ -250,13 +263,22 @@ impl Controller {
                 }
             }
             CtlMsg::ServerQueue(q) => {
-                self.restorable = q;
+                // Only offer a queue that differs from the one already here.
+                self.restorable = q.filter(|saved| {
+                    !saved.items.iter().map(|i| i.song_id.as_str()).eq(self
+                        .queue
+                        .items()
+                        .iter()
+                        .map(|i| i.song_id.as_str()))
+                });
                 self.publish_queue_meta();
             }
+            CtlMsg::LibraryLoaded => self.resolve_pending_restore(true),
             CtlMsg::SignedOut => {
                 self.finish_scrobble();
                 let change = self.queue.clear();
                 self.restorable = None;
+                self.pending_restore = None;
                 self.stop_internal();
                 self.publish_queue(change.patch);
                 self.publish_now_playing();
@@ -371,13 +393,37 @@ impl Controller {
 
     // ---- restore ---------------------------------------------------------
 
-    fn apply_restored(&mut self, restored: Option<RestoredQueue>) {
-        let Some(r) = restored else { return };
-        if r.rows.is_empty() {
+    /// Turns the queue saved by the last run into queue items once the
+    /// library holds its songs. Before a load has finished, an empty lookup
+    /// keeps the queue pending; after one, it is dropped.
+    fn resolve_pending_restore(&mut self, loaded: bool) {
+        let Some(r) = self.pending_restore.take() else {
+            return;
+        };
+        if !self.queue.is_empty() {
             return;
         }
-        let items: Vec<QueueItem> = r.rows.iter().map(|row| self.queue.make_item(row)).collect();
-        let start = r.current.filter(|c| *c < items.len());
+        let rows = match self.ctx.library.songs_by_ids(&r.ids) {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::debug!(%error, "cannot look up the saved queue");
+                if !loaded {
+                    self.pending_restore = Some(r);
+                }
+                return;
+            }
+        };
+        if rows.is_empty() {
+            if !loaded {
+                self.pending_restore = Some(r);
+            }
+            return;
+        }
+        // Unknown songs were dropped, so find the current one by id.
+        let current_id = r.current.and_then(|c| r.ids.get(c));
+        let current = current_id.and_then(|id| rows.iter().position(|row| &row.id == id));
+        let items: Vec<QueueItem> = rows.iter().map(|row| self.queue.make_item(row)).collect();
+        let start = current.filter(|c| *c < items.len());
         let source = Some(QueueSourceInfo {
             kind: SourceKind::Restored,
             id: None,
@@ -824,7 +870,7 @@ impl Controller {
             QueueEdit::Restore { play } => {
                 let saved = self
                     .restorable
-                    .take()
+                    .as_ref()
                     .ok_or_else(|| CoreError::NotFound("the server has no saved queue".into()))?;
                 let ids: Vec<String> = saved.items.iter().map(|i| i.song_id.clone()).collect();
                 let rows = self.ctx.library.songs_by_ids(&ids)?;
@@ -837,11 +883,17 @@ impl Controller {
                     .and_then(|id| rows.iter().position(|r| r.id == id))
                     .unwrap_or(0);
                 if rows.is_empty() {
-                    self.publish_queue_meta();
-                    return Err(CoreError::NotFound(
-                        "none of the saved songs are in the library".into(),
-                    ));
+                    // Keep the offer: the library may still be loading.
+                    let message = if self.ctx.loaded_at().is_some() {
+                        "none of the saved songs are in the library"
+                    } else {
+                        "the library is still loading; try again when it has loaded"
+                    };
+                    return Err(CoreError::NotFound(message.into()));
                 }
+                let Some(saved) = self.restorable.take() else {
+                    return Err(CoreError::NotFound("the server has no saved queue".into()));
+                };
                 self.finish_scrobble();
                 let items: Vec<QueueItem> = rows.iter().map(|r| self.queue.make_item(r)).collect();
                 let source = QueueSourceInfo {
@@ -1114,19 +1166,14 @@ impl Controller {
         if let Err(error) = self.ctx.library.record_play(&id) {
             tracing::debug!(%error, "cannot record play locally");
         }
-        if let Some(session) = self.ctx.session() {
-            let client = session.server.rest().clone();
-            let song_id = id.clone();
-            let started_ms = tracker.started_unix_ms() as i64;
-            self.ctx.rt.spawn(async move {
-                if let Err(error) = client
-                    .scrobble(&song_id, Some(started_ms), Some(true))
-                    .await
-                {
-                    tracing::warn!(%error, "scrobble submission failed");
-                }
-            });
-        }
+        queue_scrobble(
+            &self.ctx,
+            PendingScrobble {
+                song_id: id.clone(),
+                started_ms: tracker.started_unix_ms() as i64,
+            },
+        );
+        flush_scrobbles(&self.ctx);
         self.ctx
             .hub
             .emit_library(LibraryEvent::SongChanged { id: id.clone() });
@@ -1168,7 +1215,16 @@ impl Controller {
         }
     }
 
+    /// Whether the queue from the last run is still waiting for the library,
+    /// so an empty queue must not be written over it.
+    fn keep_saved_queue(&self) -> bool {
+        self.pending_restore.is_some() && self.queue.is_empty()
+    }
+
     fn save_queue_in_background(&self) {
+        if self.keep_saved_queue() {
+            return;
+        }
         let saved = self.save_snapshot();
         let ctx = self.ctx.clone();
         self.ctx.rt.spawn(async move {
@@ -1178,9 +1234,11 @@ impl Controller {
 
     async fn shutdown(&mut self) {
         self.finish_scrobble();
-        let saved = self.save_snapshot();
+        let saved = (!self.keep_saved_queue()).then(|| self.save_snapshot());
         self.engine.stop();
-        saved.persist(self.ctx.clone()).await;
+        if let Some(saved) = saved {
+            saved.persist(self.ctx.clone()).await;
+        }
     }
 }
 
@@ -1235,7 +1293,56 @@ impl SavedQueue {
     }
 }
 
-/// Reads `queue.json` and looks the songs up in the library.
+/// Most plays kept for a later submission; older ones are dropped first.
+const MAX_PENDING_SCROBBLES: usize = 1000;
+
+/// Keeps a finished play until [`flush_scrobbles`] gets it to the server.
+fn queue_scrobble(ctx: &Ctx, play: PendingScrobble) {
+    let mut pending = ctx.pending_scrobbles();
+    pending.push_back(play);
+    while pending.len() > MAX_PENDING_SCROBBLES {
+        pending.pop_front();
+    }
+}
+
+/// Submits the plays waiting for the server, oldest first, when connected.
+///
+/// A transport failure keeps the play and stops; the next finished play or
+/// connect tries again. A play the server rejects is dropped, so one bad id
+/// cannot block the rest.
+pub(crate) fn flush_scrobbles(ctx: &Arc<Ctx>) {
+    let Some(session) = ctx.session() else {
+        return;
+    };
+    let task = ctx.clone();
+    ctx.rt.spawn(async move {
+        let Ok(_flushing) = task.scrobble_flush.try_lock() else {
+            return;
+        };
+        let client = session.server.rest();
+        loop {
+            let Some(play) = task.pending_scrobbles().pop_front() else {
+                break;
+            };
+            match client
+                .scrobble(&play.song_id, Some(play.started_ms), Some(true))
+                .await
+            {
+                Ok(()) => {}
+                Err(error) if error.api_error_code().is_some() => {
+                    tracing::warn!(%error, song = %play.song_id, "server rejected a scrobble");
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "scrobble submission failed; keeping it for later");
+                    task.pending_scrobbles().push_front(play);
+                    break;
+                }
+            }
+        }
+    });
+}
+
+/// Reads `queue.json`. The songs are looked up once the library has loaded.
 pub(crate) fn load_saved_queue(ctx: &Ctx) -> Option<RestoredQueue> {
     let bytes = std::fs::read(ctx.data_dir.join(QUEUE_FILE)).ok()?;
     let doc: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
@@ -1245,16 +1352,17 @@ pub(crate) fn load_saved_queue(ctx: &Ctx) -> Option<RestoredQueue> {
         .iter()
         .filter_map(|v| v.as_str().map(str::to_owned))
         .collect();
-    let current_idx = doc
+    if ids.is_empty() {
+        return None;
+    }
+    let current = doc
         .get("current")
         .and_then(|v| v.as_u64())
-        .map(|v| v as usize);
-    let current_id = current_idx.and_then(|c| ids.get(c)).cloned();
-    let rows = ctx.library.songs_by_ids(&ids).ok()?;
-    let current = current_id.and_then(|id| rows.iter().position(|r| r.id == id));
+        .map(|v| v as usize)
+        .filter(|c| *c < ids.len());
     let position_ms = doc.get("positionMs").and_then(|v| v.as_u64()).unwrap_or(0);
     Some(RestoredQueue {
-        rows,
+        ids,
         current,
         position_ms,
     })
@@ -1633,20 +1741,24 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn love_and_rate_write_locally_without_a_connection() {
-        let mut h = Harness::new(false);
+    async fn love_and_rate_are_refused_without_a_connection() {
+        let h = Harness::new(false);
         h.add_song("a", "wav", 3.0);
-        h.run(SongCommand::Love {
-            song_id: "a".into(),
-        })
-        .await
-        .unwrap();
-        h.run(SongCommand::Rate {
-            song_id: "a".into(),
-            rating: 4,
-        })
-        .await
-        .unwrap();
+        let error = h
+            .run(SongCommand::Love {
+                song_id: "a".into(),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), crate::ErrorKind::NotConnected);
+        let error = h
+            .run(SongCommand::Rate {
+                song_id: "a".into(),
+                rating: 4,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), crate::ErrorKind::NotConnected);
         assert!(
             h.run(SongCommand::Rate {
                 song_id: "a".into(),
@@ -1655,20 +1767,9 @@ mod tests {
             .await
             .is_err()
         );
-        assert!(
-            h.run(SongCommand::Love {
-                song_id: "nope".into()
-            })
-            .await
-            .is_err()
-        );
         let row = h.ctx.library.song("a").unwrap().unwrap();
-        assert!(row.loved);
-        assert_eq!(row.rating, 4);
-        h.wait("song changed", |e| {
-            matches!(e, Event::Library(crate::events::LibraryEvent::SongChanged { id }) if id == "a")
-        })
-        .await;
+        assert!(!row.loved, "nothing written locally");
+        assert_eq!(row.rating, 0);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1805,5 +1906,227 @@ mod tests {
         h.run(PlayerCommand::Next).await.unwrap();
         h.wait("d follows c", now_playing_is("d")).await;
         let _ = wav(8_000, 0.0);
+    }
+
+    fn queue_ids(h: &Harness) -> Vec<String> {
+        h.ctx
+            .hub
+            .queue()
+            .items
+            .iter()
+            .map(|item| item.song_id.clone())
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_saved_queue_waits_for_the_first_load() {
+        let mut h = Harness::with_restored(
+            false,
+            Some(RestoredQueue {
+                ids: vec!["a".into(), "gone".into(), "b".into(), "c".into()],
+                current: Some(2),
+                position_ms: 5_000,
+            }),
+        );
+        // The session library is empty at start, so nothing is restored yet.
+        assert!(queue_ids(&h).is_empty());
+
+        for id in ["a", "b", "c"] {
+            h.add_song(id, "wav", 3.0);
+        }
+        h.ctx.player.send(CtlMsg::LibraryLoaded).unwrap();
+        h.wait("restored queue", |e| {
+            matches!(e, Event::Queue { patch: QueuePatch::Reset { items, .. }, .. } if items.len() == 3)
+        })
+        .await;
+
+        let queue = h.ctx.hub.queue();
+        assert_eq!(queue_ids(&h), vec!["a", "b", "c"]);
+        assert_eq!(queue.current, Some(1), "current found by id");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pending_saved_queue_is_not_overwritten_at_shutdown() {
+        let h = Harness::with_restored(
+            false,
+            Some(RestoredQueue {
+                ids: vec!["a".into()],
+                current: Some(0),
+                position_ms: 0,
+            }),
+        );
+        let file = h.ctx.data_dir.join(QUEUE_FILE);
+        std::fs::write(&file, br#"{"version":1,"songIds":["a"],"current":0}"#).unwrap();
+
+        let (done, wait) = oneshot::channel();
+        h.ctx.player.send(CtlMsg::Shutdown(done)).unwrap();
+        wait.await.unwrap();
+
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(
+            saved["songIds"],
+            serde_json::json!(["a"]),
+            "saved queue kept"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_saved_queue_with_no_known_songs_is_dropped_after_a_load() {
+        let mut h = Harness::with_restored(
+            false,
+            Some(RestoredQueue {
+                ids: vec!["gone".into()],
+                current: None,
+                position_ms: 0,
+            }),
+        );
+        h.ctx.player.send(CtlMsg::LibraryLoaded).unwrap();
+        // A later load with the song must not bring the old queue back.
+        h.add_song("gone", "wav", 3.0);
+        h.ctx.player.send(CtlMsg::LibraryLoaded).unwrap();
+        h.add_song("a", "wav", 3.0);
+        h.run(replace(&["a"], 0)).await.unwrap();
+        h.wait("a queued", |e| {
+            matches!(e, Event::Queue { patch: QueuePatch::Reset { items, .. }, .. } if items.len() == 1)
+        })
+        .await;
+        assert_eq!(queue_ids(&h), vec!["a"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn restoring_the_server_queue_before_the_load_keeps_the_offer() {
+        let h = Harness::new(false);
+        let item = QueueItem {
+            uid: 0,
+            song_id: "a".into(),
+            title: "Title a".into(),
+            artist: None,
+            album: None,
+            cover_id: None,
+            duration_ms: Some(3_000),
+        };
+        h.ctx
+            .player
+            .send(CtlMsg::ServerQueue(Some(RestorableQueue {
+                items: vec![item],
+                current: Some(0),
+                position_ms: 0,
+                changed_by: Some("phone".into()),
+            })))
+            .unwrap();
+
+        let error = h
+            .run(QueueCommand::RestoreServerQueue { play: false })
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), crate::ErrorKind::NotFound);
+        assert!(
+            h.ctx.hub.queue().restorable_queue.is_some(),
+            "offer kept after a failed restore"
+        );
+
+        h.add_song("a", "wav", 3.0);
+        h.run(QueueCommand::RestoreServerQueue { play: false })
+            .await
+            .unwrap();
+        assert_eq!(queue_ids(&h), vec!["a"]);
+        assert!(h.ctx.hub.queue().restorable_queue.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_queue_equal_to_the_local_one_is_not_offered() {
+        let h = Harness::new(false);
+        h.add_song("a", "wav", 3.0);
+        h.run(QueueCommand::Replace {
+            source: songs(&["a"]),
+            start_index: 0,
+            play: false,
+        })
+        .await
+        .unwrap();
+        let item = h.ctx.hub.queue().items[0].clone();
+        h.ctx
+            .player
+            .send(CtlMsg::ServerQueue(Some(RestorableQueue {
+                items: vec![item],
+                current: Some(0),
+                position_ms: 0,
+                changed_by: None,
+            })))
+            .unwrap();
+        // A command after the message proves the controller handled it.
+        h.run(PlayerCommand::Pause).await.unwrap();
+        assert!(h.ctx.hub.queue().restorable_queue.is_none());
+    }
+
+    async fn wait_for_no_pending_scrobbles(ctx: &Ctx) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ctx.pending_scrobbles().is_empty() {
+            assert!(Instant::now() < deadline, "pending scrobbles not sent");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_play_without_a_connection_is_scrobbled_after_connecting() {
+        let h = Harness::new(false);
+        let play = PendingScrobble {
+            song_id: "a".into(),
+            started_ms: 1_700_000_000_000,
+        };
+        queue_scrobble(&h.ctx, play.clone());
+        flush_scrobbles(&h.ctx);
+        assert_eq!(h.ctx.pending_scrobbles().len(), 1, "kept while offline");
+
+        let server = mock_rest_server().await;
+        Mock::given(method("GET"))
+            .and(path("/rest/scrobble"))
+            .respond_with(ok_envelope(serde_json::json!({})))
+            .mount(&server)
+            .await;
+        attach_rest(&h.ctx, &server.uri()).await;
+        flush_scrobbles(&h.ctx);
+        wait_for_no_pending_scrobbles(&h.ctx).await;
+        assert_eq!(submission_count(&server).await, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_scrobble_is_kept_and_a_rejected_one_dropped() {
+        let h = Harness::new(false);
+        let server = mock_rest_server().await;
+        Mock::given(method("GET"))
+            .and(path("/rest/scrobble"))
+            .respond_with(wiremock::ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        attach_rest(&h.ctx, &server.uri()).await;
+        queue_scrobble(
+            &h.ctx,
+            PendingScrobble {
+                song_id: "a".into(),
+                started_ms: 1,
+            },
+        );
+        flush_scrobbles(&h.ctx);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while submission_count(&server).await == 0 {
+            assert!(Instant::now() < deadline, "no attempt");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // The flush releases its lock after putting the play back.
+        while h.ctx.scrobble_flush.try_lock().is_err() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(h.ctx.pending_scrobbles().len(), 1, "kept after a 503");
+
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/rest/scrobble"))
+            .respond_with(error_envelope(70, "song not found"))
+            .mount(&server)
+            .await;
+        flush_scrobbles(&h.ctx);
+        wait_for_no_pending_scrobbles(&h.ctx).await;
     }
 }

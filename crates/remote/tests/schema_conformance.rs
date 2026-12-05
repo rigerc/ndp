@@ -8,10 +8,40 @@ mod common;
 use std::time::Duration;
 
 use common::{Fixture, Running, drain_json};
+use ndp_core::AccountCommand;
 use ndp_remote::schema as s;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use wiremock::matchers::path;
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+/// A Subsonic server that accepts a sign-in, loves and ratings. Love and
+/// rating need a connection, and they are what sends `library` events here.
+async fn upstream() -> MockServer {
+    let ok = ResponseTemplate::new(200).set_body_json(json!({"subsonic-response": {
+        "status": "ok", "version": "1.16.1", "type": "navidrome",
+        "serverVersion": "0.99.0", "openSubsonic": true,
+        "openSubsonicExtensions": []
+    }}));
+    let server = MockServer::start().await;
+    Mock::given(path("/api/v1/server"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    for route in [
+        "/rest/ping",
+        "/rest/getOpenSubsonicExtensions",
+        "/rest/star",
+        "/rest/setRating",
+    ] {
+        Mock::given(path(route))
+            .respond_with(ok.clone())
+            .mount(&server)
+            .await;
+    }
+    server
+}
 
 fn conforms<T: Serialize + DeserializeOwned>(what: &str, value: &Value) -> T {
     let parsed: T = serde_json::from_value(value.clone())
@@ -84,7 +114,17 @@ async fn http_responses_match_their_schemas() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn websocket_messages_match_their_schemas() {
+    let upstream = upstream().await;
     let fx = Fixture::new();
+    fx.core
+        .send(AccountCommand::Connect {
+            url: upstream.uri(),
+            username: "user".into(),
+            password: "pass".into(),
+            api_key: None,
+        })
+        .await
+        .expect("connects to the mock server");
     let run = Running::start(&fx);
     let token = fx.add_device("Pixel", &["control"]).await;
     let mut ws = run.ws(Some(&token), false, None).await.unwrap();

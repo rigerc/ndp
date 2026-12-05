@@ -112,6 +112,18 @@ pub(crate) async fn connect(
         }
     };
     let (server, grant) = try_grant(ctx, server, &user, password).await;
+    // Forget the previous account's secret when the user or server changed.
+    let previous = ctx.settings().account;
+    if previous
+        .as_ref()
+        .is_some_and(|prev| prev.url != url || prev.user != user)
+    {
+        // The catalog, artwork and queue belong to the other account. Stop
+        // its load and empty them before the new session's load starts.
+        session::replace(&ctx.session, None);
+        reset_catalog(ctx).await?;
+        let _ = ctx.player.send(CtlMsg::SignedOut);
+    }
     let record = AccountRecord {
         url: url.clone(),
         user: user.clone(),
@@ -128,8 +140,6 @@ pub(crate) async fn connect(
     };
     let key = account_key(&url, &user);
     let stored = serde_json::to_string(&bundle).map_err(CoreError::from)?;
-    // Forget the previous account's secret when the user or server changed.
-    let previous = ctx.settings().account;
     secrets_blocking(ctx, move |store| {
         if let Some(prev) = previous {
             let old = account_key(&prev.url, &prev.user);
@@ -214,33 +224,29 @@ fn finalize(ctx: &Arc<Ctx>, server: Server, url: &str, user: &str, epoch: u64) {
 }
 
 async fn post_connect(ctx: &Arc<Ctx>, epoch: u64) {
-    if let Some(queue) = fetch_server_queue(ctx).await {
-        let _ = ctx.player.send(CtlMsg::ServerQueue(Some(queue)));
-    }
     if ctx.account_epoch.load(Ordering::Acquire) != epoch {
         return;
     }
+    crate::controller::flush_scrobbles(ctx);
     if let Err(error) = crate::load::session(ctx).await {
         ctx.hub.emit_error(error);
     }
+    // Offered after the load, so restoring it finds the songs and the local
+    // queue from the last run has already been resolved. The controller
+    // drops it when it matches the local queue.
+    if ctx.account_epoch.load(Ordering::Acquire) != epoch {
+        return;
+    }
+    if let Some(queue) = fetch_server_queue(ctx).await {
+        let _ = ctx.player.send(CtlMsg::ServerQueue(Some(queue)));
+    }
 }
 
-/// The server's saved queue, if it differs from the local one.
+/// The server's saved queue, when it has one.
 async fn fetch_server_queue(ctx: &Arc<Ctx>) -> Option<RestorableQueue> {
     let session = ctx.session()?;
     let saved = session.server.rest().get_play_queue().await.ok()?;
     if saved.entry.is_empty() {
-        return None;
-    }
-    let local: Vec<String> = ctx
-        .hub
-        .queue()
-        .items
-        .iter()
-        .map(|i| i.song_id.clone())
-        .collect();
-    let remote: Vec<&str> = saved.entry.iter().map(|s| s.id.as_str()).collect();
-    if local.iter().map(String::as_str).eq(remote.iter().copied()) {
         return None;
     }
     let current = saved
@@ -374,17 +380,28 @@ pub(crate) async fn sign_out(ctx: &Arc<Ctx>) -> Result<()> {
         let key = account_key(&record.url, &record.user);
         secrets_blocking(ctx, move |s| s.delete(&key)).await?;
     }
-    // Wait for any load still finishing a page before emptying the catalog, so
-    // a late write cannot put rows back into the signed-out library.
+    reset_catalog(ctx).await?;
+    ctx.update_settings(|p| p.settings.account = None);
+    ctx.flush_settings()?;
+    let _ = ctx.player.send(CtlMsg::SignedOut);
+    ctx.hub.publish_account(AccountState::Disconnected);
+    Ok(())
+}
+
+/// Stops any running load, then empties the catalog, artwork and load time,
+/// and forgets plays the previous account had not scrobbled yet.
+///
+/// The load is waited for before the catalog is emptied, so a late page
+/// cannot put the previous account's rows back. `load_cancel` stays set; the
+/// next session's `finalize` clears it.
+async fn reset_catalog(ctx: &Arc<Ctx>) -> Result<()> {
+    ctx.load_cancel.store(true, Ordering::Release);
     let _load_done = ctx.load_lock.lock().await;
     ctx.library.clear()?;
     ctx.artwork.clear()?;
     ctx.set_loaded_at(None);
     ctx.refresh_library_state();
-    ctx.update_settings(|p| p.settings.account = None);
-    ctx.flush_settings()?;
-    let _ = ctx.player.send(CtlMsg::SignedOut);
-    ctx.hub.publish_account(AccountState::Disconnected);
+    ctx.pending_scrobbles().clear();
     Ok(())
 }
 
@@ -495,6 +512,8 @@ mod grant_tests {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+
     use ndp_library::LibraryFilter;
 
     use crate::command::AccountCommand;
@@ -530,5 +549,48 @@ mod tests {
         assert_eq!(h.ctx.artwork.total_bytes().unwrap(), 0);
         assert_eq!(h.ctx.loaded_at(), None);
         assert_eq!(h.ctx.hub.library().counts.songs, 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_catalog_reset_waits_for_the_running_load() {
+        let h = Harness::new(false);
+        h.add_song("old", "wav", 3.0);
+        h.ctx.set_loaded_at(Some("2026-12-05T14:32:07Z".into()));
+        h.ctx
+            .pending_scrobbles()
+            .push_back(crate::ctx::PendingScrobble {
+                song_id: "old".into(),
+                started_ms: 1,
+            });
+
+        // A load of the previous account, still finishing a page.
+        let ctx = h.ctx.clone();
+        let (held, holding) = tokio::sync::oneshot::channel();
+        let late = tokio::spawn(async move {
+            let _guard = ctx.load_lock.lock().await;
+            held.send(()).unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            assert!(ctx.load_cancel.load(Ordering::Acquire), "cancel requested");
+            ctx.library
+                .upsert_songs(&[ndp_library::SongRecord {
+                    id: "late".into(),
+                    library_id: 1,
+                    title: "Late".into(),
+                    ..ndp_library::SongRecord::default()
+                }])
+                .unwrap();
+        });
+
+        holding.await.unwrap();
+        super::reset_catalog(&h.ctx).await.expect("reset");
+        late.await.unwrap();
+
+        assert!(
+            h.ctx.library.song("late").unwrap().is_none(),
+            "late page gone"
+        );
+        assert!(h.ctx.library.song("old").unwrap().is_none());
+        assert_eq!(h.ctx.loaded_at(), None);
+        assert!(h.ctx.pending_scrobbles().is_empty());
     }
 }

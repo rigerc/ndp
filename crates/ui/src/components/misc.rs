@@ -122,6 +122,89 @@ impl RenderOnce for Panel {
     }
 }
 
+/// A row of round colour swatches where exactly one is selected.
+#[derive(IntoElement)]
+pub struct Swatches {
+    id: ElementId,
+    items: Vec<(SharedString, u32)>,
+    selected: usize,
+    on_select: Option<ValueHandler<usize>>,
+}
+
+impl Swatches {
+    /// Swatches for `(label, 0xRRGGBB)` items with `selected` marked.
+    pub fn new(
+        id: impl Into<ElementId>,
+        items: impl IntoIterator<Item = (impl Into<SharedString>, u32)>,
+        selected: usize,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            items: items.into_iter().map(|(l, c)| (l.into(), c)).collect(),
+            selected,
+            on_select: None,
+        }
+    }
+
+    /// Called with the index of the clicked swatch.
+    pub fn on_select(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_select = Some(value_handler(f));
+        self
+    }
+}
+
+impl RenderOnce for Swatches {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.tokens();
+        let id = self.id;
+        let selected_label = self.items.get(self.selected).map(|(l, _)| l.clone());
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .children(
+                self.items
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (_label, hex))| {
+                        let on_select = self.on_select.clone();
+                        let chosen = index == self.selected;
+                        div()
+                            .id(ElementId::NamedInteger(
+                                format!("{id}-swatch").into(),
+                                index as u64,
+                            ))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(32.0))
+                            .rounded_full()
+                            .border_2()
+                            .border_color(if chosen {
+                                t.ink
+                            } else {
+                                gpui_kit::transparent_black()
+                            })
+                            .cursor_pointer()
+                            .when(!chosen, |el| {
+                                el.hover(move |s| s.border_color(t.control_line))
+                            })
+                            .when_some(on_select, |el, on| {
+                                el.on_click(move |_, w, cx| on(index, w, cx))
+                            })
+                            .child(div().size(px(22.0)).rounded_full().bg(gpui_kit::rgb(hex)))
+                    }),
+            )
+            .children(selected_label.map(|label| {
+                div()
+                    .ml(px(4.0))
+                    .text_size(px(font_size::CAPTION))
+                    .text_color(t.muted)
+                    .child(label)
+            }))
+    }
+}
+
 /// A pill group where exactly one tab is pressed.
 #[derive(IntoElement)]
 pub struct Tabs {

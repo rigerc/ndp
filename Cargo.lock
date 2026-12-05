@@ -5123,6 +5123,7 @@ dependencies = [
  "anyhow",
  "gethostname",
  "gpui-kit",
+ "jiff",
  "ndp-audio",
  "ndp-core",
  "ndp-library",

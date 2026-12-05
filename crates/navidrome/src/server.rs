@@ -40,12 +40,26 @@ fn build_http(info: &ClientInfo) -> Result<reqwest::Client> {
         .map_err(Error::from)
 }
 
+/// The client for song streams. A total timeout would include reading the
+/// body and cut off long downloads, so it only limits connecting and the gap
+/// between reads.
+fn build_stream_http(info: &ClientInfo) -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent(format!("{}/{}", info.name, info.version))
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(30))
+        .build()
+        .map_err(Error::from)
+}
+
 /// A Navidrome server and the clients for its three APIs.
 #[derive(Debug)]
 pub struct Server {
     url: Url,
     info: ClientInfo,
     http: reqwest::Client,
+    /// Song streams: no total timeout. See [`build_stream_http`].
+    stream_http: reqwest::Client,
     probe: Probe,
     capabilities: Capabilities,
     rest: opensubsonic::Client,
@@ -91,10 +105,12 @@ impl Server {
         // (or a lone key) first and swap in the key afterwards.
         let rest = rest_client(&base, &credentials, false, &http, &info)?;
         let v1 = V1Client::new(http.clone(), &base, grant)?;
+        let stream_http = build_stream_http(&info)?;
         let mut server = Self {
             url: base,
             info,
             http,
+            stream_http,
             probe,
             capabilities: Capabilities::default(),
             rest,
@@ -222,7 +238,7 @@ impl Server {
     /// them on a blocking thread (`spawn_blocking`) or in the audio thread,
     /// never on an async worker.
     pub async fn open_stream(&self, id: &str, options: &StreamOptions) -> Result<StreamReader> {
-        crate::stream::open_stream(&self.rest, &self.http, id, options).await
+        crate::stream::open_stream(&self.rest, &self.stream_http, id, options).await
     }
 }
 

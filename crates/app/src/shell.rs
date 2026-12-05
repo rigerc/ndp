@@ -56,13 +56,15 @@ pub fn load_label(
     }
 }
 
-/// `14:32` from an ISO-8601 UTC timestamp, when it carries a time.
-fn loaded_time(loaded_at: &str) -> Option<&str> {
-    let time = loaded_at.get(11..16)?;
-    time.as_bytes()
-        .get(2)
-        .is_some_and(|b| *b == b':')
-        .then_some(time)
+/// `14:32` in the system time zone, from the ISO-8601 UTC load timestamp.
+fn loaded_time(loaded_at: &str) -> Option<String> {
+    loaded_time_in(loaded_at, jiff::tz::TimeZone::system())
+}
+
+/// `14:32` in `tz` from an ISO-8601 UTC timestamp, when it parses.
+fn loaded_time_in(loaded_at: &str, tz: jiff::tz::TimeZone) -> Option<String> {
+    let at: jiff::Timestamp = loaded_at.parse().ok()?;
+    Some(at.to_zoned_datetime(tz).strftime("%H:%M").to_string())
 }
 
 /// The text of the library picker: "All libraries" or the chosen library's name.
@@ -571,7 +573,7 @@ impl Shell {
                             .rounded(px(radius::CONTROL))
                             .border_1()
                             .border_color(t.control_line)
-                            .bg(t.surface)
+                            .bg(t.surface_solid)
                             .text_size(px(font_size::BODY))
                             .text_color(t.muted)
                             .cursor_pointer()
@@ -608,7 +610,8 @@ impl Render for Shell {
             .size_full()
             .flex()
             .flex_col()
-            .bg(t.canvas)
+            // No background here: each region paints its own token, so a translucent
+            // window does not stack the same alpha twice.
             .text_color(t.ink)
             .font_family(ndp_ui::theme::FONT_SANS)
             .key_context(SHELL_CONTEXT)
@@ -632,7 +635,7 @@ impl Render for Shell {
                     view
                 }
             };
-            return root.child(connect);
+            return root.bg(t.canvas).child(connect);
         }
 
         let page = self.page(route, window, cx);
@@ -660,6 +663,7 @@ impl Render for Shell {
                                     .min_w_0()
                                     .h_full()
                                     .overflow_hidden()
+                                    .bg(t.canvas)
                                     .child(page),
                             )
                             .children(queue),
@@ -703,6 +707,20 @@ mod tests {
     use ndp_core::LibraryInfo;
 
     #[test]
+    fn the_load_time_is_shown_in_local_time() {
+        use jiff::tz::{TimeZone, offset};
+        assert_eq!(
+            loaded_time_in("2026-12-05T14:32:07Z", TimeZone::fixed(offset(1))).as_deref(),
+            Some("15:32")
+        );
+        assert_eq!(
+            loaded_time_in("2026-12-05T23:30:00Z", TimeZone::fixed(offset(-5))).as_deref(),
+            Some("18:30")
+        );
+        assert_eq!(loaded_time_in("not a time", TimeZone::UTC), None);
+    }
+
+    #[test]
     fn load_label_follows_account_and_load() {
         let connected = AccountState::Connected(ndp_core::ConnectedInfo {
             url: "u".into(),
@@ -711,9 +729,10 @@ mod tests {
             user: "me".into(),
             capabilities: Default::default(),
         });
+        let local = loaded_time("2026-12-05T14:32:07Z").expect("a time");
         assert_eq!(
             load_label(&connected, &LoadStatus::Idle, Some("2026-12-05T14:32:07Z")),
-            ("Loaded 14:32".into(), true)
+            (format!("Loaded {local}"), true)
         );
         assert_eq!(
             load_label(&connected, &LoadStatus::Idle, None),

@@ -23,6 +23,7 @@ gpui-fast = ["gpui-kit/gpui-fast"]
 anyhow = "1"
 gethostname = "1"
 gpui-kit.workspace = true
+jiff = "1"
 ndp-audio = { path = "../audio" }
 ndp-core = { path = "../core" }
 ndp-library = { path = "../library" }

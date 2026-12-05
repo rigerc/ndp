@@ -108,7 +108,7 @@ impl RenderOnce for SelectField {
             .rounded(px(radius::CONTROL))
             .border_1()
             .border_color(if is_open { t.accent } else { t.control_line })
-            .bg(t.canvas)
+            .bg(t.canvas_solid)
             .text_color(t.ink)
             .text_size(px(font_size::BODY))
             .cursor_pointer()

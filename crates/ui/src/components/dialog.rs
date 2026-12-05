@@ -165,7 +165,7 @@ impl RenderOnce for Dialog {
                         .w(px(self.width))
                         .max_w_full()
                         .p(px(self.padding))
-                        .bg(t.surface)
+                        .bg(t.surface_solid)
                         .border_1()
                         .border_color(t.control_line)
                         .rounded(px(radius::PANEL))

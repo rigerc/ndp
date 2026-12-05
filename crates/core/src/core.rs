@@ -482,6 +482,8 @@ enum SongWrite {
 /// The local row is updated first so the UI responds at once. If the server
 /// refuses, all four rating/star fields (values and timestamps) are put back
 /// and the error is returned; `SongChanged` is only emitted after success.
+/// Without a connection the write is refused with `NotConnected`: a local-only
+/// change would be overwritten by the next load and never reach the server.
 async fn song(ctx: &Arc<Ctx>, cmd: SongCommand) -> Result<Reply> {
     let (song_id, write) = match cmd {
         SongCommand::Love { song_id } => (song_id, SongWrite::Love(true)),
@@ -495,6 +497,7 @@ async fn song(ctx: &Arc<Ctx>, cmd: SongCommand) -> Result<Reply> {
             (song_id, SongWrite::Rate(rating))
         }
     };
+    let session = ctx.require_session()?;
     let id = song_id.clone();
     let old = blocking(ctx, move |ctx| Ok(ctx.library.song_flags(&id)?)).await?;
     let id = song_id.clone();
@@ -507,18 +510,16 @@ async fn song(ctx: &Arc<Ctx>, cmd: SongCommand) -> Result<Reply> {
     })
     .await?;
 
-    if let Some(session) = ctx.session() {
-        let rest = session.server.rest();
-        let result = match write {
-            SongWrite::Love(true) => rest.star(&[song_id.as_str()], &[], &[]).await,
-            SongWrite::Love(false) => rest.unstar(&[song_id.as_str()], &[], &[]).await,
-            SongWrite::Rate(rating) => rest.set_rating(&song_id, i32::from(rating)).await,
-        };
-        if let Err(error) = result {
-            let id = song_id.clone();
-            blocking(ctx, move |ctx| Ok(ctx.library.restore_flags(&id, &old)?)).await?;
-            return Err(error.into());
-        }
+    let rest = session.server.rest();
+    let result = match write {
+        SongWrite::Love(true) => rest.star(&[song_id.as_str()], &[], &[]).await,
+        SongWrite::Love(false) => rest.unstar(&[song_id.as_str()], &[], &[]).await,
+        SongWrite::Rate(rating) => rest.set_rating(&song_id, i32::from(rating)).await,
+    };
+    if let Err(error) = result {
+        let id = song_id.clone();
+        blocking(ctx, move |ctx| Ok(ctx.library.restore_flags(&id, &old)?)).await?;
+        return Err(error.into());
     }
     ctx.hub.emit_library(LibraryEvent::SongChanged {
         id: song_id.clone(),
@@ -750,6 +751,14 @@ fn settings(ctx: &Arc<Ctx>, cmd: SettingsCommand) -> Result<Reply> {
             }
             ctx.update_settings(|p| p.settings.song_columns = columns);
         }
+        SettingsCommand::SetAppearance { appearance } => {
+            // `update_settings` clamps the ranges.
+            ctx.update_settings(|p| p.settings.appearance = appearance);
+        }
+        SettingsCommand::SetHomeSections { sections } => {
+            // `update_settings` completes the list.
+            ctx.update_settings(|p| p.settings.home_sections = sections);
+        }
         SettingsCommand::SetRemoteEnabled { enabled } => {
             ctx.update_settings(|p| p.settings.remote.enabled = enabled);
         }
@@ -915,6 +924,57 @@ mod tests {
             ids: ids.iter().map(|s| (*s).to_owned()).collect(),
             name: None,
         }
+    }
+
+    #[test]
+    fn set_home_sections_keeps_the_order_and_completes_the_list() {
+        use crate::{HomeSection, HomeSectionSetting};
+        let fx = Fixture::new();
+        let core = fx.start();
+        let sections = vec![
+            HomeSectionSetting {
+                section: HomeSection::Random,
+                visible: true,
+            },
+            HomeSectionSetting {
+                section: HomeSection::Featured,
+                visible: false,
+            },
+        ];
+        core.send_blocking(SettingsCommand::SetHomeSections { sections })
+            .unwrap();
+        let got = core.snapshot().settings.home_sections.clone();
+        assert_eq!(got.len(), HomeSection::ALL.len());
+        assert_eq!(got[0].section, HomeSection::Random);
+        assert!(got[0].visible);
+        assert_eq!(got[1].section, HomeSection::Featured);
+        assert!(!got[1].visible);
+        core.shutdown();
+    }
+
+    #[test]
+    fn set_appearance_clamps_and_updates_the_slice() {
+        let fx = Fixture::new();
+        let core = fx.start();
+        let mut appearance = crate::AppearanceSettings {
+            accent: crate::Accent::Green,
+            opacity: 10,
+            blur: true,
+            ..Default::default()
+        };
+        appearance.waveform.gap = 99;
+        appearance.waveform.height = 1;
+        appearance.waveform.density = crate::Density::Fixed(5);
+        core.send_blocking(SettingsCommand::SetAppearance { appearance })
+            .unwrap();
+        let got = core.snapshot().settings.appearance;
+        assert_eq!(got.accent, crate::Accent::Green);
+        assert_eq!(got.opacity, 50);
+        assert!(got.blur);
+        assert_eq!(got.waveform.gap, 4);
+        assert_eq!(got.waveform.height, 24);
+        assert_eq!(got.waveform.density, crate::Density::Fixed(24));
+        core.shutdown();
     }
 
     #[test]

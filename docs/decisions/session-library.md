@@ -257,11 +257,19 @@ The outbox is deleted. Ratings, loves and scrobbles talk to the server
 directly:
 
 - Love/rating: update the in-memory row, call the server, and on failure put
-  the old value back and show the error. No retry queue.
-- Scrobble: call `scrobble(submission=true)` from a background task; a failure
-  is logged and dropped. Now-playing stays `submission=false`.
+  the old value back and show the error. No retry queue. Without a session
+  the write is refused with `NotConnected`, because the next load would
+  overwrite a local-only change.
+- Scrobble: call `scrobble(submission=true)` from a background task. A play
+  that finds no session or a transport failure waits in a small in-memory
+  list (at most 1000, oldest dropped first) and is sent on the next play or
+  connect; a play the server rejects is dropped. Now-playing stays
+  `submission=false`.
 - Play counts: increment the in-memory row when the scrobble is submitted; the
   next reload takes the server's numbers.
+- Saved queue: `queue.json` keeps song ids. They are looked up after the
+  first load finishes, and `queue.json` is not rewritten while that lookup
+  is pending. The server's saved queue is offered after the load too.
 
 ### Smart playlists
 

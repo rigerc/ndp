@@ -184,7 +184,7 @@ pub struct NowPlaying {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RestorableQueue {
-    /// The saved songs that exist in the local library.
+    /// The saved songs, as the server lists them.
     pub items: Vec<QueueItem>,
     /// Index of the saved current song.
     pub current: Option<usize>,

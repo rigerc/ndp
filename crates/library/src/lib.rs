@@ -19,5 +19,7 @@ pub use model::{
     AlbumRecord, AlbumRow, ArtistRecord, ArtistRow, Counts, Facet, LibraryRecord, PlaylistRecord,
     PlaylistRow, SongFlags, SongRecord, SongRow,
 };
-pub use query::{AlbumSort, AlbumSortKey, ItemFilter, LibraryFilter, SongSort, SongSortKey};
+pub use query::{
+    AlbumShelf, AlbumSort, AlbumSortKey, ItemFilter, LibraryFilter, SongSort, SongSortKey,
+};
 pub use search::{SearchKind, SearchResults, fts_query};
